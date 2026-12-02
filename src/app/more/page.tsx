@@ -5,6 +5,7 @@ import { useAuth } from "@/components/AuthProvider";
 import {
   CalendarEmblem,
   ChartEmblem,
+  CheckEmblem,
   EmblemBadge,
   TemplateEmblem,
   TruckEmblem,
@@ -58,6 +59,20 @@ export default function MorePage() {
       </div>
 
       <div className="more-groups">
+        <section>
+          <h2>Today</h2>
+          <div className="item-list">
+            <Link href="/checklist" className="panel more-link">
+              <EmblemBadge tone="orange">
+                <CheckEmblem size={22} />
+              </EmblemBadge>
+              <div className="more-link-copy">
+                <strong>Checklist</strong>
+                <span>Your own list. Checks clear at midnight.</span>
+              </div>
+            </Link>
+          </div>
+        </section>
         <section>
           <h2>Inventory & Jobs</h2>
           <div className="item-list">

@@ -290,7 +290,7 @@ textarea {
   transform: translateX(-50%);
   width: min(420px, calc(100% - 24px));
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   gap: 6px;
   padding: 8px;
   border-radius: 22px;
@@ -2510,6 +2510,127 @@ code {
 
 .order-sheet .hint {
   margin: 6px 0 12px;
+}
+
+.checklist-page {
+  display: grid;
+  gap: 12px;
+}
+
+.checklist-add {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.checklist-add-actions,
+.checklist-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.checklist-add-actions .btn,
+.checklist-stock-btn {
+  min-height: 48px;
+}
+
+.checklist-stock-btn {
+  width: 100%;
+}
+
+.checklist-photo-btn {
+  flex: 1;
+}
+
+.checklist-row {
+  padding: 10px 12px;
+}
+
+.checklist-row.is-checked {
+  background: var(--ok-soft);
+}
+
+.checklist-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.checklist-main .thumb-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.checklist-main .thumb-copy strong,
+.checklist-main .thumb-copy span {
+  display: block;
+}
+
+.checklist-page .jobs-sheet {
+  z-index: 90;
+}
+
+.checklist-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  border: 1px solid var(--line);
+  font-weight: 800;
+  color: var(--ok);
+  flex-shrink: 0;
+}
+
+.checklist-row.is-checked .checklist-mark {
+  background: var(--ok);
+  color: white;
+  border-color: var(--ok);
+}
+
+.checklist-remove {
+  min-height: 44px;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.checklist-picker {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  max-height: min(50vh, 420px);
+  overflow: auto;
+}
+
+.checklist-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fff;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+
+.checklist-pick strong {
+  font-size: 16px;
 }
 
 .thumb-icon {

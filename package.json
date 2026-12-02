@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import tsx --test src/lib/inventory-tx.test.ts src/lib/orders.test.ts src/lib/supply-estimate.test.ts",
+    "test": "node --import tsx --test src/lib/inventory-tx.test.ts src/lib/orders.test.ts src/lib/supply-estimate.test.ts src/lib/checklist.test.ts",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
     "cf-setup": "node scripts/cf-setup.mjs",

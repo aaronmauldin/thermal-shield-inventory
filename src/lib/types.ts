@@ -238,6 +238,8 @@ export interface AppData {
   jobber: JobberConnection | null;
   settings: AppSettings;
   orders: StockOrder[];
+  /** Personal daily lists. Each row belongs to one login. */
+  checklists: import("./checklist").ChecklistEntry[];
 }
 
 export function normalizeLineName(name: string): string {
