@@ -283,6 +283,18 @@ textarea {
   color: var(--danger);
 }
 
+.badge-ordered {
+  text-transform: none;
+  letter-spacing: 0;
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+}
+
+.badge-ordered.is-overdue {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .bottom-nav {
   position: fixed;
   left: 50%;
@@ -1285,6 +1297,13 @@ code {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 8px;
+}
+
+.item-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .item-heading {
@@ -2672,6 +2691,17 @@ code {
   color: var(--ink-soft);
   font-size: 12px;
   font-weight: 600;
+}
+
+.attention-row .thumb-copy .badge-ordered {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--brand-deep);
+}
+
+.attention-row .thumb-copy .badge-ordered.is-overdue {
+  color: var(--danger);
 }
 
 .dash-split {
