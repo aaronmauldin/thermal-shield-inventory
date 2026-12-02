@@ -7,9 +7,13 @@ import {
   cancelStockOrderRecord,
   isCoveredByOpenOrders,
   itemOrdersAreOverdue,
+  netUsedInWindow,
   openQuantityForItem,
   roundOrderQty,
+  suggestReorderQty,
+  usageSuggestionNote,
 } from "./orders";
+import { applyPaidUnitCost } from "./material-cost";
 import {
   DEFAULT_CATEGORY_SEED,
   type AppData,
@@ -2327,6 +2331,8 @@ export async function receiveStockOrder(input: {
   itemId: string;
   orderId: string;
   quantity: number;
+  /** Omit to leave the saved unit cost alone. */
+  unitCost?: number;
 }): Promise<{
   item: InventoryItem;
   order: StockOrder;
@@ -2350,6 +2356,7 @@ export async function receiveStockOrder(input: {
     const item: InventoryItem = {
       ...current,
       quantity,
+      unitCost: applyPaidUnitCost(current.unitCost || 0, input.unitCost),
       updatedAt: stamped,
       lastAlertSentAt:
         quantity > current.lowStockThreshold ? null : current.lastAlertSentAt,
@@ -2482,4 +2489,25 @@ export async function toggleMyChecklistItem(userId: string, id: string) {
     await writeData(data);
     return checklistPayload(data, userId);
   });
+}
+
+export async function getReorderSuggestion(itemId: string) {
+  const data = await readData();
+  const item = data.items.find((row) => row.id === itemId);
+  if (!item) throw new Error("Material not found");
+  const onOrder = openQuantityForItem(data.orders, itemId);
+  const netUsed = netUsedInWindow(data.checkouts || [], itemId, new Date());
+  const suggestion = suggestReorderQty({
+    quantity: item.quantity,
+    lowStockThreshold: item.lowStockThreshold,
+    onOrder,
+    netUsed,
+  });
+  return {
+    quantity: suggestion.quantity,
+    used: netUsed,
+    onHand: item.quantity,
+    onOrder,
+    note: usageSuggestionNote(netUsed, item.quantity, onOrder),
+  };
 }

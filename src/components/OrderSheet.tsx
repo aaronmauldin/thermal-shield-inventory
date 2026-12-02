@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { suggestOrderQty } from "@/lib/orders";
 import type { StockOrder } from "@/lib/types";
 
@@ -32,11 +32,32 @@ export function OrderSheet({
   const titleId = useId();
   const suggested = suggestOrderQty(item, onOrder);
   const [quantity, setQuantity] = useState(String(suggested));
+  const [basis, setBasis] = useState("Based on the last 30 days…");
+  const edited = useRef(false);
   const [vendor, setVendor] = useState("");
   const [expectedDate, setExpectedDate] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/items/${item.id}/order-suggestion`)
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || typeof data.quantity !== "number") return null;
+        return data as { quantity: number; note?: string };
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (data.note) setBasis(data.note);
+        if (!edited.current) setQuantity(String(data.quantity));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [item.id]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -102,12 +123,13 @@ export function OrderSheet({
               required
               autoFocus
               value={quantity}
-              onChange={(event) => setQuantity(event.target.value)}
+              onChange={(event) => {
+                edited.current = true;
+                setQuantity(event.target.value);
+              }}
             />
             <span className="hint">
-              Starts at {suggested} {item.unit}, enough to sit one above the low-stock
-              line of {item.lowStockThreshold} once this and anything already coming
-              arrive. Change it if you ordered a different amount.
+              {basis}. You can change the number. Nothing is ordered until you save.
             </span>
           </div>
           <div className="field">

@@ -37,6 +37,69 @@ export function suggestOrderQty(
   return Math.max(1, roundOrderQty(gap));
 }
 
+/** Rolling window for the reorder hint. Not a forecast. */
+export const ORDER_USAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type StockMovement = {
+  itemId: string;
+  quantity: number;
+  createdAt: string;
+  kind?: string;
+};
+
+/** Checkouts minus returns in the window. Transfers and other kinds are ignored. */
+export function netUsedInWindow(
+  movements: readonly StockMovement[],
+  itemId: string,
+  now: Date,
+  windowMs = ORDER_USAGE_WINDOW_MS
+): number {
+  const start = now.getTime() - windowMs;
+  const end = now.getTime();
+  let net = 0;
+  for (const row of movements) {
+    if (row.itemId !== itemId) continue;
+    const at = new Date(row.createdAt).getTime();
+    if (!Number.isFinite(at) || at < start || at > end) continue;
+    const qty = Number(row.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    if (row.kind === "return") net -= qty;
+    else if (row.kind === "transfer") continue;
+    else net += qty;
+  }
+  return roundOrderQty(net);
+}
+
+/**
+ * Suggest max(low-stock minimum, used − on hand − already on order).
+ * The minimum is the existing default, so a quiet month never suggests less
+ * than enough to clear the low-stock line.
+ */
+export function suggestReorderQty(input: {
+  quantity: number;
+  lowStockThreshold: number;
+  onOrder: number;
+  netUsed: number;
+}): { quantity: number; minimum: number; fromUsage: number } {
+  const minimum = suggestOrderQty(
+    { quantity: input.quantity, lowStockThreshold: input.lowStockThreshold },
+    input.onOrder
+  );
+  const fromUsage = roundOrderQty(input.netUsed - input.quantity - input.onOrder);
+  return {
+    quantity: Math.max(minimum, fromUsage),
+    minimum,
+    fromUsage,
+  };
+}
+
+export function usageSuggestionNote(used: number, onHand: number, onOrder: number): string {
+  const fmt = (value: number) =>
+    new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
+  const base = `Based on the last 30 days: ${fmt(used)} used, ${fmt(onHand)} on hand`;
+  return onOrder > 0 ? `${base}, ${fmt(onOrder)} already on order` : base;
+}
+
 /** True when arrival of the open orders would clear the low-stock state. */
 export function isCoveredByOpenOrders(
   item: Pick<InventoryItem, "quantity" | "lowStockThreshold">,

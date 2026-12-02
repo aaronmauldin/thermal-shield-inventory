@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { cancelStockOrder, receiveStockOrder } from "@/lib/db";
 import { requireAdmin } from "@/lib/guard";
+import { paidUnitCost } from "@/lib/material-cost";
 import { stockMissingResponse } from "@/lib/stock-missing-response";
 
 type Params = { params: Promise<{ id: string; orderId: string }> };
@@ -21,6 +22,7 @@ export async function POST(request: Request, { params }: Params) {
         itemId: id,
         orderId,
         quantity: Number(body.quantity),
+        unitCost: paidUnitCost(body.unitCost),
       });
       return NextResponse.json(result);
     }

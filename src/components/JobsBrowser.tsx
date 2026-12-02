@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { isDemoUsageJob } from "@/lib/demo-usage-mark";
+import { formatUsd, priceMaterials } from "@/lib/material-cost";
 import type { JobRecord } from "@/lib/types";
 import {
   buildPeriodBuckets,
@@ -15,6 +16,7 @@ import {
 
 export function JobsBrowser() {
   const [jobs, setJobs] = useState<JobRecord[] | null>(null);
+  const [unitCosts, setUnitCosts] = useState<Record<string, number>>({});
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<PeriodMode>("day");
   const [materialKey, setMaterialKey] = useState("all");
@@ -23,15 +25,36 @@ export function JobsBrowser() {
   const [seeding, setSeeding] = useState(false);
 
   useEffect(() => {
-    fetch("/api/jobs")
-      .then((res) => {
+    let cancelled = false;
+    Promise.all([
+      fetch("/api/jobs").then(async (res) => {
         if (!res.ok) throw new Error("Could not load jobs");
-        return res.json();
+        return res.json() as Promise<JobRecord[]>;
+      }),
+      fetch("/api/items").then(async (res) => {
+        if (!res.ok) return [] as { id: string; unitCost?: number }[];
+        return res.json() as Promise<{ id: string; unitCost?: number }[]>;
+      }),
+    ])
+      .then(([jobRows, itemRows]) => {
+        if (cancelled) return;
+        setJobs(jobRows);
+        const costs: Record<string, number> = {};
+        for (const item of itemRows) {
+          if (item && typeof item.id === "string") {
+            costs[item.id] = Number(item.unitCost) || 0;
+          }
+        }
+        setUnitCosts(costs);
       })
-      .then((data: JobRecord[]) => setJobs(data))
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : "Could not load jobs")
-      );
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load jobs");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const countedJobs = useMemo(
@@ -318,6 +341,10 @@ export function JobsBrowser() {
                     <td>
                       <strong>{row.name}</strong>
                       <span className="usage-unit">{row.unit}</span>
+                      <MaterialCostNote
+                        quantity={row.total}
+                        unitCost={unitCosts[row.key] ?? 0}
+                      />
                     </td>
                     <td>
                       {formatQty(row.total)} {row.unit}
@@ -424,13 +451,7 @@ export function JobsBrowser() {
                       </p>
                     ) : null}
                     {materials.length > 0 ? (
-                      <ul className="job-materials">
-                        {materials.map((m) => (
-                          <li key={`${job.id}-${m.itemId}`}>
-                            {m.quantity} {m.unit} {m.itemName}
-                          </li>
-                        ))}
-                      </ul>
+                      <JobCostList materials={materials} unitCosts={unitCosts} />
                     ) : (
                       <p className="lede" style={{ margin: 0 }}>
                         No materials logged on this job yet.
@@ -454,6 +475,59 @@ export function JobsBrowser() {
         </section>
       )}
     </div>
+  );
+}
+
+function MaterialCostNote({
+  quantity,
+  unitCost,
+}: {
+  quantity: number;
+  unitCost: number;
+}) {
+  if (!(unitCost > 0)) {
+    return <span className="cost-missing">Cost not entered</span>;
+  }
+  return (
+    <span className="cost-known">
+      {formatUsd(unitCost)} × {formatQty(quantity)} ={" "}
+      {formatUsd(Math.round(quantity * unitCost * 100) / 100)}
+    </span>
+  );
+}
+
+function JobCostList({
+  materials,
+  unitCosts,
+}: {
+  materials: { itemId: string; itemName: string; quantity: number; unit: string }[];
+  unitCosts: Record<string, number>;
+}) {
+  const priced = priceMaterials(materials, new Map(Object.entries(unitCosts)));
+  return (
+    <>
+      <ul className="job-materials">
+        {priced.lines.map((line) => (
+          <li key={line.itemId}>
+            {line.quantity} {line.unit} {line.itemName}
+            {line.complete && line.amount != null ? (
+              <span className="cost-known">
+                {formatUsd(line.unitCost)} × {formatQty(line.quantity)} = {formatUsd(line.amount)}
+              </span>
+            ) : (
+              <span className="cost-missing">Cost not entered</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className={priced.missingNames.length ? "cost-missing" : "cost-known"}>
+        {priced.missingNames.length === 0
+          ? `Material cost ${formatUsd(priced.knownTotal)}`
+          : priced.knownTotal > 0
+            ? `Material cost ${formatUsd(priced.knownTotal)} so far · price missing on ${priced.missingNames.join(", ")}`
+            : `Material cost incomplete · price missing on ${priced.missingNames.join(", ")}`}
+      </p>
+    </>
   );
 }
 

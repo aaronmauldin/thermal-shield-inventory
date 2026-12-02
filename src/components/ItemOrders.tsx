@@ -31,6 +31,7 @@ export function ItemOrders({
   const [partialQty, setPartialQty] = useState("");
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
+  const [priceByOrder, setPriceByOrder] = useState<Record<string, string>>({});
 
   const open = useMemo(
     () =>
@@ -50,6 +51,12 @@ export function ItemOrders({
   const onOrder = open.reduce((sum, order) => sum + outstandingQty(order), 0);
   const today = todayYmd();
 
+  function pricedBody(orderId: string, body: Record<string, unknown>) {
+    const raw = (priceByOrder[orderId] || "").trim();
+    if (!raw) return body;
+    return { ...body, unitCost: Number(raw) };
+  }
+
   async function postOrder(orderId: string, body: Record<string, unknown>) {
     setBusyId(orderId);
     setError("");
@@ -57,7 +64,7 @@ export function ItemOrders({
       const res = await fetch(`/api/items/${item.id}/orders/${orderId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(pricedBody(orderId, body)),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not update the order");
@@ -118,6 +125,15 @@ export function ItemOrders({
                     </p>
                   ) : null}
                 </div>
+                <PricePaid
+                  orderId={order.id}
+                  unit={order.unit}
+                  quantity={partial ? Number(partialQty) || 0 : left}
+                  value={priceByOrder[order.id] ?? ""}
+                  onChange={(value) =>
+                    setPriceByOrder((prev) => ({ ...prev, [order.id]: value }))
+                  }
+                />
                 {partial ? (
                   <div className="order-partial">
                     <label className="field">
@@ -229,5 +245,40 @@ export function ItemOrders({
         />
       ) : null}
     </section>
+  );
+}
+
+function PricePaid({
+  unit,
+  quantity,
+  value,
+  onChange,
+}: {
+  orderId: string;
+  unit: string;
+  quantity: number;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const per = Number(value);
+  const showTotal = value.trim() !== "" && Number.isFinite(per) && per >= 0 && quantity > 0;
+  const total = showTotal ? Math.round(per * quantity * 100) / 100 : null;
+  return (
+    <label className="field">
+      <span>Price paid per {unit} (optional)</span>
+      <input
+        inputMode="decimal"
+        min={0}
+        step="0.01"
+        placeholder="Blank keeps the current cost"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <span className="hint">
+        {total != null
+          ? `Total for ${quantity} ${unit}: $${total.toFixed(2)}`
+          : "Leave blank if you don't have the price. Nothing is guessed."}
+      </span>
+    </label>
   );
 }
