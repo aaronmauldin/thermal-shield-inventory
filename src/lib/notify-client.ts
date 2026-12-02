@@ -1,5 +1,6 @@
 "use client";
 
+import { isCoveredByOpenOrders } from "@/lib/orders";
 import { stockStatus, type InventoryItem } from "@/lib/types";
 
 export type StockAlertNotice = {
@@ -7,13 +8,18 @@ export type StockAlertNotice = {
   body: string;
 };
 
-export function stockAlertCopy(item: InventoryItem): StockAlertNotice | null {
+export function stockAlertCopy(
+  item: InventoryItem & { onOrder?: number }
+): StockAlertNotice | null {
   const status = stockStatus(item);
+  const onOrder = item.onOrder ?? 0;
   if (status === "ok") return null;
+  if (isCoveredByOpenOrders(item, onOrder)) return null;
   const label = status === "out" ? "OUT OF STOCK" : "LOW STOCK";
+  const base = `${item.quantity} ${item.unit} left (alert at ${item.lowStockThreshold}).`;
   return {
     title: `${label}: ${item.name}`,
-    body: `${item.quantity} ${item.unit} left (alert at ${item.lowStockThreshold}).`,
+    body: onOrder > 0 ? `${base} ${onOrder} on order.` : base,
   };
 }
 

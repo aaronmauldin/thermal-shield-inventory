@@ -1,5 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
-import { loadRawData, saveRawData } from "./storage";
+import { getInventoryStore } from "./storage";
+import { runTransaction } from "./inventory-tx";
+import {
+  applyReceive,
+  cancelStockOrderRecord,
+  isCoveredByOpenOrders,
+  itemOrdersAreOverdue,
+  openQuantityForItem,
+  roundOrderQty,
+} from "./orders";
 import {
   DEFAULT_CATEGORY_SEED,
   type AppData,
@@ -15,11 +25,13 @@ import {
   type JobRecord,
   type LineItemTemplate,
   type LineItemTemplateMaterial,
+  type StockListItem,
+  type StockOrder,
   type TemplateCalcMode,
   type Truck,
   type TruckStockItem,
 } from "./types";
-import { compareJobsBySchedule, formatYmdInZone, parseJobberNameList } from "./jobSort";
+import { compareJobsBySchedule, formatYmdInZone, parseJobberNameList, todayYmd } from "./jobSort";
 import { applyDemoUsageJobs } from "./demoUsage";
 import { StockDataMissingError } from "./stock-missing";
 
@@ -36,6 +48,63 @@ const defaultSettings: AppSettings = {
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+type InventoryTx = {
+  data: AppData;
+  version: number;
+  dirty: boolean;
+};
+
+const inventoryTx = new AsyncLocalStorage<InventoryTx>();
+
+/**
+ * Read the latest document, run `fn`, and save only if that document is still
+ * current. Overlapping saves retry instead of dropping each other.
+ */
+async function withInventory<T>(
+  fn: () => Promise<T>,
+  opts?: { allowCreate?: boolean }
+): Promise<T> {
+  if (inventoryTx.getStore()) return fn();
+  const store = await getInventoryStore();
+  return runTransaction(store, async (snapshot) => {
+    if (
+      !snapshot.json &&
+      process.env.NODE_ENV === "production" &&
+      !opts?.allowCreate
+    ) {
+      throw new StockDataMissingError();
+    }
+    const data = snapshot.json
+      ? normalizeData(JSON.parse(snapshot.json) as Partial<AppData>)
+      : buildSeedData();
+    const box: InventoryTx = { data, version: snapshot.version, dirty: false };
+    const result = await inventoryTx.run(box, fn);
+    if (!box.dirty) return { result };
+    return { result, json: JSON.stringify(box.data) };
+  });
+}
+
+function needsPersistMigration(parsed: Partial<AppData>): boolean {
+  const trucksNeedStock = (parsed.trucks || []).some(
+    (t) => !Array.isArray((t as Truck).stock)
+  );
+  const jobsNeedBags = (parsed.jobs || []).some(
+    (j) => typeof (j as JobRecord).bagCount !== "number"
+  );
+  return (
+    !Array.isArray(parsed.categories) ||
+    parsed.categories.length === 0 ||
+    !Array.isArray(parsed.checkouts) ||
+    !Array.isArray(parsed.trucks) ||
+    !Array.isArray(parsed.jobs) ||
+    !parsed.insulationTally ||
+    !Array.isArray(parsed.lineItemTemplates) ||
+    !Array.isArray(parsed.orders) ||
+    trucksNeedStock ||
+    jobsNeedBags
+  );
 }
 
 /** Truck/job material qty — supports partial tubes (0.25, 0.5, 0.75). */
@@ -316,7 +385,50 @@ function normalizeData(raw: Partial<AppData>): AppData {
     insulationTally,
     lineItemTemplates,
     jobber,
+    orders: normalizeOrders(raw.orders),
   };
+}
+
+function normalizeOrders(raw: unknown): StockOrder[] {
+  if (!Array.isArray(raw)) return [];
+  const orders: StockOrder[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const row = entry as Partial<StockOrder>;
+    const status =
+      row.status === "received" || row.status === "cancelled" || row.status === "open"
+        ? row.status
+        : null;
+    const itemId = String(row.itemId || "").trim();
+    const quantityOrdered = roundOrderQty(Number(row.quantityOrdered));
+    if (!status || !itemId || quantityOrdered <= 0) continue;
+    const receivedRaw = roundOrderQty(Number(row.quantityReceived) || 0);
+    const quantityReceived =
+      status === "received"
+        ? quantityOrdered
+        : Math.min(quantityOrdered, Math.max(0, receivedRaw));
+    const expected =
+      typeof row.expectedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.expectedDate)
+        ? row.expectedDate
+        : null;
+    orders.push({
+      id: String(row.id || randomUUID()),
+      itemId,
+      itemName: String(row.itemName || "").trim() || "Material",
+      unit: String(row.unit || "units").trim() || "units",
+      quantityOrdered,
+      quantityReceived,
+      vendor: String(row.vendor || "").trim(),
+      expectedDate: expected,
+      note: String(row.note || "").trim(),
+      status,
+      createdAt: String(row.createdAt || nowIso()),
+      updatedAt: String(row.updatedAt || row.createdAt || nowIso()),
+      closedAt: row.closedAt ? String(row.closedAt) : null,
+      createdBy: String(row.createdBy || "").trim(),
+    });
+  }
+  return orders;
 }
 
 function normalizeCalcMode(value: unknown): TemplateCalcMode {
@@ -400,6 +512,7 @@ function buildSeedData(): AppData {
     insulationTally: emptyTally(),
     lineItemTemplates: [],
     jobber: null,
+    orders: [],
     items: seedItems.map((item) => ({
       ...item,
       unitCost: item.unitCost ?? 0,
@@ -412,47 +525,43 @@ function buildSeedData(): AppData {
 }
 
 export async function readData(): Promise<AppData> {
-  const raw = await loadRawData();
-  if (!raw) {
-    // Production must not invent a catalog when the inventory key is empty.
+  const tx = inventoryTx.getStore();
+  if (tx) return tx.data;
+
+  const store = await getInventoryStore();
+  const snapshot = await store.load();
+  if (!snapshot.json) {
+    // Production must not invent a catalog when storage is empty.
     // `next dev` still seeds data/inventory.json so local setup stays the same.
     if (process.env.NODE_ENV === "production") {
       throw new StockDataMissingError();
     }
-    const seeded = buildSeedData();
-    await saveRawData(seeded);
-    return seeded;
+    return withInventory(async () => {
+      const inner = inventoryTx.getStore()!;
+      if (inner.version === 0) await writeData(inner.data);
+      return inner.data;
+    });
   }
 
-  const parsed = JSON.parse(raw) as Partial<AppData>;
-  const normalized = normalizeData(parsed);
-
-  const trucksNeedStock = (parsed.trucks || []).some(
-    (t) => !Array.isArray((t as Truck).stock)
-  );
-  const jobsNeedBags = (parsed.jobs || []).some(
-    (j) => typeof (j as JobRecord).bagCount !== "number"
-  );
-  // Persist migration if newer collections were missing
-  if (
-    !Array.isArray(parsed.categories) ||
-    parsed.categories.length === 0 ||
-    !Array.isArray(parsed.checkouts) ||
-    !Array.isArray(parsed.trucks) ||
-    !Array.isArray(parsed.jobs) ||
-    !parsed.insulationTally ||
-    !Array.isArray(parsed.lineItemTemplates) ||
-    trucksNeedStock ||
-    jobsNeedBags
-  ) {
-    await saveRawData(normalized);
+  const parsed = JSON.parse(snapshot.json) as Partial<AppData>;
+  if (needsPersistMigration(parsed)) {
+    await withInventory(async () => {
+      await writeData(inventoryTx.getStore()!.data);
+    });
+    const again = await store.load();
+    if (!again.json) throw new StockDataMissingError();
+    return normalizeData(JSON.parse(again.json) as Partial<AppData>);
   }
-
-  return normalized;
+  return normalizeData(parsed);
 }
 
 export async function writeData(data: AppData): Promise<void> {
-  await saveRawData(data);
+  const tx = inventoryTx.getStore();
+  if (!tx) {
+    throw new Error("Inventory write outside a transaction");
+  }
+  tx.data = data;
+  tx.dirty = true;
 }
 
 /** Inventory snapshot for download. Secrets are cleared and are not written back. */
@@ -472,32 +581,29 @@ export async function readInventoryForBackup(): Promise<AppData> {
 export async function replaceStoredInventory(
   partial: Partial<AppData>
 ): Promise<{ items: number; trucks: number; jobs: number }> {
-  const next = normalizeData({
-    ...partial,
-    settings: partial.settings
-      ? { ...partial.settings, smtpPass: "" }
-      : partial.settings,
-    jobber: null,
-  });
-  const raw = await loadRawData();
-  if (raw) {
-    try {
-      const current = normalizeData(JSON.parse(raw) as Partial<AppData>);
-      next.jobber = current.jobber;
+  return withInventory(async () => {
+    const tx = inventoryTx.getStore()!;
+    const next = normalizeData({
+      ...partial,
+      settings: partial.settings
+        ? { ...partial.settings, smtpPass: "" }
+        : partial.settings,
+      jobber: null,
+    });
+    if (tx.version !== 0) {
+      next.jobber = tx.data.jobber;
       next.settings = {
         ...next.settings,
-        smtpPass: current.settings.smtpPass || "",
+        smtpPass: tx.data.settings.smtpPass || "",
       };
-    } catch {
-      // The stored document is unreadable. The uploaded backup replaces it.
     }
-  }
-  await writeData(next);
-  return {
-    items: next.items.length,
-    trucks: next.trucks.length,
-    jobs: next.jobs.length,
-  };
+    await writeData(next);
+    return {
+      items: next.items.length,
+      trucks: next.trucks.length,
+      jobs: next.jobs.length,
+    };
+  }, { allowCreate: true });
 }
 
 export async function listItems(): Promise<InventoryItem[]> {
@@ -512,7 +618,7 @@ export async function getItem(id: string): Promise<InventoryItem | null> {
 
 export async function createItem(
   input: Omit<InventoryItem, "id" | "createdAt" | "updatedAt" | "lastAlertSentAt">
-): Promise<InventoryItem> {
+): Promise<InventoryItem> { return withInventory(async () => {
   const data = await readData();
   if (!data.categories.some((c) => c.id === input.category)) {
     throw new Error("Invalid category");
@@ -528,12 +634,12 @@ export async function createItem(
   data.items.push(item);
   await writeData(data);
   return item;
-}
+}); }
 
 export async function updateItem(
   id: string,
   patch: Partial<Omit<InventoryItem, "id" | "createdAt">>
-): Promise<InventoryItem | null> {
+): Promise<InventoryItem | null> { return withInventory(async () => {
   const data = await readData();
   const index = data.items.findIndex((item) => item.id === id);
   if (index === -1) return null;
@@ -558,23 +664,36 @@ export async function updateItem(
     next.lastAlertSentAt = null;
   }
   data.items[index] = next;
+  if (patch.name !== undefined || patch.unit !== undefined) {
+    data.orders = data.orders.map((order) =>
+      order.itemId === id && order.status === "open"
+        ? { ...order, itemName: next.name, unit: next.unit, updatedAt: next.updatedAt }
+        : order
+    );
+  }
   await writeData(data);
   return next;
-}
+}); }
 
-export async function deleteItem(id: string): Promise<boolean> {
+export async function deleteItem(id: string): Promise<boolean> { return withInventory(async () => {
   const data = await readData();
   const before = data.items.length;
   data.items = data.items.filter((item) => item.id !== id);
   if (data.items.length === before) return false;
+  const stamped = nowIso();
+  data.orders = data.orders.map((order) =>
+    order.itemId === id && order.status === "open"
+      ? cancelStockOrderRecord(order, stamped)
+      : order
+  );
   await writeData(data);
   return true;
-}
+}); }
 
 export async function adjustQuantity(
   id: string,
   delta: number
-): Promise<InventoryItem | null> {
+): Promise<InventoryItem | null> { return withInventory(async () => {
   const data = await readData();
   const index = data.items.findIndex((item) => item.id === id);
   if (index === -1) return null;
@@ -593,13 +712,13 @@ export async function adjustQuantity(
   data.items[index] = next;
   await writeData(data);
   return next;
-}
+}); }
 
 export async function checkoutMaterials(input: {
   employeeName: string;
   truckId?: string | null;
   lines: { itemId: string; quantity: number }[];
-}): Promise<{ checkouts: CheckoutRecord[]; items: InventoryItem[] }> {
+}): Promise<{ checkouts: CheckoutRecord[]; items: InventoryItem[] }> { return withInventory(async () => {
   const employeeName = input.employeeName.trim();
   if (!employeeName) throw new Error("Employee name is required");
 
@@ -716,13 +835,13 @@ export async function checkoutMaterials(input: {
   data.checkouts = [...checkouts, ...(data.checkouts || [])];
   await writeData(data);
   return { checkouts, items: updatedItems };
-}
+}); }
 
 export async function returnTruckStock(input: {
   truckId: string;
   employeeName?: string;
   lines: { itemId: string; quantity: number }[];
-}): Promise<{ truck: Truck; items: InventoryItem[]; returns: CheckoutRecord[] }> {
+}): Promise<{ truck: Truck; items: InventoryItem[]; returns: CheckoutRecord[] }> { return withInventory(async () => {
   const truckId = String(input.truckId || "");
   const employeeName = String(input.employeeName || "").trim() || "Returned";
   const lines = (input.lines || [])
@@ -815,14 +934,14 @@ export async function returnTruckStock(input: {
   data.checkouts = [...returns, ...(data.checkouts || [])];
   await writeData(data);
   return { truck: nextTruck, items: updatedItems, returns };
-}
+}); }
 
 export async function moveTruckStock(input: {
   fromTruckId: string;
   toTruckId: string;
   employeeName?: string;
   lines: { itemId: string; quantity: number }[];
-}): Promise<{ truck: Truck; destTruck: Truck; transfers: CheckoutRecord[] }> {
+}): Promise<{ truck: Truck; destTruck: Truck; transfers: CheckoutRecord[] }> { return withInventory(async () => {
   const fromTruckId = String(input.fromTruckId || "");
   const toTruckId = String(input.toTruckId || "");
   const employeeName = String(input.employeeName || "").trim() || "Moved";
@@ -929,7 +1048,7 @@ export async function moveTruckStock(input: {
   data.checkouts = [...transfers, ...(data.checkouts || [])];
   await writeData(data);
   return { truck: nextFrom, destTruck: nextDest, transfers };
-}
+}); }
 
 export async function listTrucks(): Promise<Truck[]> {
   const data = await readData();
@@ -940,7 +1059,7 @@ export async function createTruck(input: {
   name: string;
   notes?: string;
   jobberNames?: string[] | string;
-}): Promise<Truck> {
+}): Promise<Truck> { return withInventory(async () => {
   const name = input.name.trim();
   if (!name) throw new Error("Truck name is required");
   const data = await readData();
@@ -960,12 +1079,12 @@ export async function createTruck(input: {
   data.trucks.push(truck);
   await writeData(data);
   return truck;
-}
+}); }
 
 export async function updateTruck(
   id: string,
   patch: { name?: string; notes?: string; jobberNames?: string[] | string }
-): Promise<Truck | null> {
+): Promise<Truck | null> { return withInventory(async () => {
   const data = await readData();
   const index = data.trucks.findIndex((t) => t.id === id);
   if (index === -1) return null;
@@ -997,16 +1116,16 @@ export async function updateTruck(
   data.trucks[index] = next;
   await writeData(data);
   return next;
-}
+}); }
 
-export async function deleteTruck(id: string): Promise<boolean> {
+export async function deleteTruck(id: string): Promise<boolean> { return withInventory(async () => {
   const data = await readData();
   const before = data.trucks.length;
   data.trucks = data.trucks.filter((t) => t.id !== id);
   if (data.trucks.length === before) return false;
   await writeData(data);
   return true;
-}
+}); }
 
 export async function getTruck(id: string): Promise<Truck | null> {
   const data = await readData();
@@ -1024,12 +1143,12 @@ function normalizeMaterials(materials: JobMaterial[]): JobMaterial[] {
     .filter((m) => m.itemName && m.quantity > 0);
 }
 
-export async function seedDemoUsageJobs() {
+export async function seedDemoUsageJobs() { return withInventory(async () => {
   const data = await readData();
   const result = applyDemoUsageJobs(data);
   await writeData(data);
   return result;
-}
+}); }
 
 export async function listJobs(truckId?: string | string[]): Promise<JobRecord[]> {
   const data = await readData();
@@ -1053,7 +1172,7 @@ export async function createJob(input: {
   notes?: string;
   truckId?: string | null;
   materials?: JobMaterial[];
-}): Promise<JobRecord> {
+}): Promise<JobRecord> { return withInventory(async () => {
   const name = input.name.trim();
   const location = input.location.trim();
   if (!name) throw new Error("Job name is required");
@@ -1088,7 +1207,7 @@ export async function createJob(input: {
   data.jobs = [job, ...data.jobs];
   await writeData(data);
   return job;
-}
+}); }
 
 export async function updateJob(
   id: string,
@@ -1100,7 +1219,7 @@ export async function updateJob(
     amountCharged?: number;
     materialCost?: number;
   }
-): Promise<JobRecord | null> {
+): Promise<JobRecord | null> { return withInventory(async () => {
   const data = await readData();
   const index = data.jobs.findIndex((j) => j.id === id);
   if (index === -1) return null;
@@ -1137,7 +1256,7 @@ export async function updateJob(
   data.jobs[index] = next;
   await writeData(data);
   return next;
-}
+}); }
 
 /** Sum job materials × inventory unitCost. Returns 0 if no unit costs set. */
 export async function estimateJobMaterialCost(jobId: string): Promise<number> {
@@ -1154,14 +1273,14 @@ export async function estimateJobMaterialCost(jobId: string): Promise<number> {
   return Math.round(total * 100) / 100;
 }
 
-export async function deleteJob(id: string): Promise<boolean> {
+export async function deleteJob(id: string): Promise<boolean> { return withInventory(async () => {
   const data = await readData();
   const before = data.jobs.length;
   data.jobs = data.jobs.filter((j) => j.id !== id);
   if (data.jobs.length === before) return false;
   await writeData(data);
   return true;
-}
+}); }
 
 export type JobberTruckJobDraft = {
   jobberJobId: string;
@@ -1182,7 +1301,7 @@ export async function upsertJobberTruckJobs(input: {
   drafts: JobberTruckJobDraft[];
   windowFromYmd: string;
   windowToYmd: string;
-}): Promise<{ created: number; updated: number; removed: number; kept: number }> {
+}): Promise<{ created: number; updated: number; removed: number; kept: number }> { return withInventory(async () => {
   void input.windowFromYmd;
   void input.windowToYmd;
   const data = await readData();
@@ -1244,7 +1363,7 @@ export async function upsertJobberTruckJobs(input: {
   }
   await writeData(data);
   return { created, updated: 0, removed: 0, kept };
-}
+}); }
 
 function tallyForTruck(data: AppData, truckId?: string | null): InsulationTally {
   if (!truckId) {
@@ -1271,7 +1390,7 @@ export async function addInsulationBags(input: {
   note?: string;
   employeeName?: string;
   truckId?: string | null;
-}): Promise<InsulationTally> {
+}): Promise<InsulationTally> { return withInventory(async () => {
   const bags = Math.floor(Number(input.bags));
   if (!Number.isFinite(bags) || bags < 1) {
     throw new Error("Bags must be at least 1");
@@ -1301,11 +1420,11 @@ export async function addInsulationBags(input: {
   };
   await writeData(data);
   return tallyForTruck(data, truckId);
-}
+}); }
 
 export async function resetInsulationTally(
   truckId?: string | null
-): Promise<InsulationTally> {
+): Promise<InsulationTally> { return withInventory(async () => {
   const data = await readData();
   if (!truckId) {
     data.insulationTally = emptyTally();
@@ -1323,7 +1442,7 @@ export async function resetInsulationTally(
   }
   await writeData(data);
   return tallyForTruck(data, truckId);
-}
+}); }
 
 export async function getTruckStock(truckId: string): Promise<TruckStockItem[]> {
   const truck = await getTruck(truckId);
@@ -1337,7 +1456,7 @@ export async function getTruckStock(truckId: string): Promise<TruckStockItem[]> 
 export async function useTruckMaterialsOnJob(input: {
   jobId: string;
   lines: { itemId: string; quantity: number }[];
-}): Promise<{ job: JobRecord; truck: Truck }> {
+}): Promise<{ job: JobRecord; truck: Truck }> { return withInventory(async () => {
   const lines = (input.lines || [])
     .map((line) => ({
       itemId: String(line.itemId || ""),
@@ -1419,7 +1538,7 @@ export async function useTruckMaterialsOnJob(input: {
   data.trucks[truckIndex] = nextTruck;
   await writeData(data);
   return { job: nextJob, truck: nextTruck };
-}
+}); }
 
 function isBagStockItem(
   stock: TruckStockItem,
@@ -1436,7 +1555,7 @@ export async function addBagsToJob(input: {
   bags: number;
   employeeName?: string;
   itemId?: string;
-}): Promise<{ job: JobRecord; truck: Truck }> {
+}): Promise<{ job: JobRecord; truck: Truck }> { return withInventory(async () => {
   const bags = Math.floor(Number(input.bags));
   if (!Number.isFinite(bags) || bags < 1) {
     throw new Error("Bags must be at least 1");
@@ -1532,7 +1651,7 @@ export async function addBagsToJob(input: {
   data.trucks[truckIndex] = nextTruck;
   await writeData(data);
   return { job: nextJob, truck: nextTruck };
-}
+}); }
 
 function isBagMaterial(material: JobMaterial) {
   return (
@@ -1631,7 +1750,7 @@ export async function correctJobMaterial(input: {
   jobId: string;
   itemId: string;
   quantity: number;
-}): Promise<{ job: JobRecord; truck: Truck }> {
+}): Promise<{ job: JobRecord; truck: Truck }> { return withInventory(async () => {
   const itemId = String(input.itemId || "");
   let quantity = roundQty(Number(input.quantity));
   if (!itemId) throw new Error("Select a material to edit");
@@ -1689,7 +1808,7 @@ export async function correctJobMaterial(input: {
   data.trucks[truckIndex] = nextTruck;
   await writeData(data);
   return { job: nextJob, truck: nextTruck };
-}
+}); }
 
 /** Move used material from one job to another on the same truck. */
 export async function moveJobMaterial(input: {
@@ -1697,7 +1816,7 @@ export async function moveJobMaterial(input: {
   itemId: string;
   quantity?: number;
   toJobId: string;
-}): Promise<{ job: JobRecord; otherJob: JobRecord; truck: Truck }> {
+}): Promise<{ job: JobRecord; otherJob: JobRecord; truck: Truck }> { return withInventory(async () => {
   const itemId = String(input.itemId || "");
   const toJobId = String(input.toJobId || "");
   if (!itemId) throw new Error("Select a material to move");
@@ -1770,7 +1889,7 @@ export async function moveJobMaterial(input: {
     otherJob: nextTo,
     truck: data.trucks[truckIndex],
   };
-}
+}); }
 
 export async function listCheckouts(): Promise<CheckoutRecord[]> {
   const data = await readData();
@@ -1784,7 +1903,7 @@ export async function listCategories(): Promise<Category[]> {
   return data.categories.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function createCategory(name: string): Promise<Category> {
+export async function createCategory(name: string): Promise<Category> { return withInventory(async () => {
   const trimmed = name.trim();
   if (!trimmed) throw new Error("Category name is required");
 
@@ -1804,12 +1923,12 @@ export async function createCategory(name: string): Promise<Category> {
   data.categories.push(category);
   await writeData(data);
   return category;
-}
+}); }
 
 export async function updateCategory(
   id: string,
   name: string
-): Promise<Category | null> {
+): Promise<Category | null> { return withInventory(async () => {
   const trimmed = name.trim();
   if (!trimmed) throw new Error("Category name is required");
 
@@ -1830,12 +1949,12 @@ export async function updateCategory(
   data.categories[index] = next;
   await writeData(data);
   return next;
-}
+}); }
 
 export async function deleteCategory(
   id: string,
   reassignTo?: string
-): Promise<{ ok: true; reassignedTo: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; reassignedTo: string } | { ok: false; error: string }> { return withInventory(async () => {
   const data = await readData();
   if (data.categories.length <= 1) {
     return { ok: false, error: "Keep at least one category" };
@@ -1861,7 +1980,7 @@ export async function deleteCategory(
   data.categories = data.categories.filter((c) => c.id !== id);
   await writeData(data);
   return { ok: true, reassignedTo: fallback };
-}
+}); }
 
 export async function getSettings(): Promise<AppSettings> {
   const data = await readData();
@@ -1878,14 +1997,14 @@ export async function getSettings(): Promise<AppSettings> {
 
 export async function updateSettings(
   patch: Partial<AppSettings>
-): Promise<AppSettings> {
+): Promise<AppSettings> { return withInventory(async () => {
   const data = await readData();
   data.settings = { ...data.settings, ...patch };
   await writeData(data);
   return data.settings;
-}
+}); }
 
-export async function markAlertSent(ids: string[]): Promise<void> {
+export async function markAlertSent(ids: string[]): Promise<void> { return withInventory(async () => {
   if (ids.length === 0) return;
   const data = await readData();
   const stamped = nowIso();
@@ -1893,7 +2012,7 @@ export async function markAlertSent(ids: string[]): Promise<void> {
     ids.includes(item.id) ? { ...item, lastAlertSentAt: stamped } : item
   );
   await writeData(data);
-}
+}); }
 
 export async function listLineItemTemplates(): Promise<LineItemTemplate[]> {
   const data = await readData();
@@ -1913,7 +2032,7 @@ export async function createLineItemTemplate(input: {
   name: string;
   notes?: string;
   materials?: LineItemTemplateMaterial[];
-}): Promise<LineItemTemplate> {
+}): Promise<LineItemTemplate> { return withInventory(async () => {
   const name = String(input.name || "").trim();
   if (!name) throw new Error("Template name is required");
 
@@ -1945,7 +2064,7 @@ export async function createLineItemTemplate(input: {
   data.lineItemTemplates = [template, ...data.lineItemTemplates];
   await writeData(data);
   return template;
-}
+}); }
 
 export async function updateLineItemTemplate(
   id: string,
@@ -1954,7 +2073,7 @@ export async function updateLineItemTemplate(
     notes?: string;
     materials?: LineItemTemplateMaterial[];
   }
-): Promise<LineItemTemplate | null> {
+): Promise<LineItemTemplate | null> { return withInventory(async () => {
   const data = await readData();
   const index = data.lineItemTemplates.findIndex((t) => t.id === id);
   if (index === -1) return null;
@@ -1990,16 +2109,16 @@ export async function updateLineItemTemplate(
   data.lineItemTemplates[index] = next;
   await writeData(data);
   return next;
-}
+}); }
 
-export async function deleteLineItemTemplate(id: string): Promise<boolean> {
+export async function deleteLineItemTemplate(id: string): Promise<boolean> { return withInventory(async () => {
   const data = await readData();
   const before = data.lineItemTemplates.length;
   data.lineItemTemplates = data.lineItemTemplates.filter((t) => t.id !== id);
   if (data.lineItemTemplates.length === before) return false;
   await writeData(data);
   return true;
-}
+}); }
 
 function resolveTemplateMaterials(
   items: InventoryItem[],
@@ -2045,11 +2164,11 @@ export async function getJobberConnection(): Promise<JobberConnection | null> {
 
 export async function setJobberConnection(
   connection: JobberConnection | null
-): Promise<void> {
+): Promise<void> { return withInventory(async () => {
   const data = await readData();
   data.jobber = connection;
   await writeData(data);
-}
+}); }
 
 export async function getJobberStatus(): Promise<{
   configured: boolean;
@@ -2068,4 +2187,196 @@ export async function getJobberStatus(): Promise<{
     accountName: connection?.accountName || "",
     connectedAt: connection?.connectedAt || "",
   };
+}
+
+function ordersForItem(data: AppData, itemId: string): StockOrder[] {
+  return data.orders
+    .filter((order) => order.itemId === itemId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+function orderFlags(data: AppData, itemId: string) {
+  const now = new Date();
+  const today = todayYmd();
+  return {
+    onOrder: openQuantityForItem(data.orders, itemId),
+    orderOverdue: itemOrdersAreOverdue(data.orders, itemId, now, today),
+    orders: ordersForItem(data, itemId),
+  };
+}
+
+export async function listStockRows(): Promise<StockListItem[]> {
+  const data = await readData();
+  const now = new Date();
+  const today = todayYmd();
+  return data.items
+    .map((item) => {
+      const onOrder = openQuantityForItem(data.orders, item.id);
+      const orderOverdue = itemOrdersAreOverdue(data.orders, item.id, now, today);
+      if (onOrder <= 0 && !orderOverdue) return item;
+      return { ...item, onOrder, orderOverdue };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function getEditableItem(id: string): Promise<{
+  item: InventoryItem | null;
+  categories: Category[];
+  orders: StockOrder[];
+}> {
+  const data = await readData();
+  return {
+    item: data.items.find((item) => item.id === id) ?? null,
+    categories: [...data.categories].sort((a, b) => a.name.localeCompare(b.name)),
+    orders: ordersForItem(data, id),
+  };
+}
+
+export async function openOrderQuantities(): Promise<Map<string, number>> {
+  const data = await readData();
+  const map = new Map<string, number>();
+  for (const order of data.orders) {
+    const qty = openQuantityForItem([order], order.itemId);
+    if (qty <= 0) continue;
+    map.set(order.itemId, roundOrderQty((map.get(order.itemId) ?? 0) + qty));
+  }
+  return map;
+}
+
+export async function listOrders(): Promise<StockOrder[]> {
+  const data = await readData();
+  return data.orders;
+}
+
+function cleanOrderText(value: unknown, max: number): string {
+  return String(value || "").trim().slice(0, max);
+}
+
+function cleanExpectedDate(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const text = String(value).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    throw new Error("Expected date must be a calendar date");
+  }
+  return text;
+}
+
+export async function createStockOrder(input: {
+  itemId: string;
+  quantity: number;
+  vendor?: string;
+  expectedDate?: string | null;
+  note?: string;
+  createdBy?: string;
+}): Promise<{
+  order: StockOrder;
+  orders: StockOrder[];
+  onOrder: number;
+  orderOverdue: boolean;
+}> {
+  const quantity = roundOrderQty(Number(input.quantity));
+  if (quantity <= 0) throw new Error("Quantity must be more than 0");
+  if (quantity > 1_000_000) throw new Error("Quantity is too large");
+  const expectedDate = cleanExpectedDate(input.expectedDate);
+
+  return withInventory(async () => {
+    const data = await readData();
+    const item = data.items.find((row) => row.id === input.itemId);
+    if (!item) throw new Error("Material not found");
+    const stamped = nowIso();
+    const order: StockOrder = {
+      id: randomUUID(),
+      itemId: item.id,
+      itemName: item.name,
+      unit: item.unit,
+      quantityOrdered: quantity,
+      quantityReceived: 0,
+      vendor: cleanOrderText(input.vendor, 120),
+      expectedDate,
+      note: cleanOrderText(input.note, 400),
+      status: "open",
+      createdAt: stamped,
+      updatedAt: stamped,
+      closedAt: null,
+      createdBy: cleanOrderText(input.createdBy, 80),
+    };
+    data.orders = [order, ...data.orders];
+    await writeData(data);
+    const flags = orderFlags(data, item.id);
+    return { order, ...flags };
+  });
+}
+
+export async function receiveStockOrder(input: {
+  itemId: string;
+  orderId: string;
+  quantity: number;
+}): Promise<{
+  item: InventoryItem;
+  order: StockOrder;
+  orders: StockOrder[];
+  onOrder: number;
+  orderOverdue: boolean;
+}> {
+  return withInventory(async () => {
+    const data = await readData();
+    const itemIndex = data.items.findIndex((row) => row.id === input.itemId);
+    if (itemIndex === -1) throw new Error("Material not found");
+    const orderIndex = data.orders.findIndex(
+      (order) => order.id === input.orderId && order.itemId === input.itemId
+    );
+    if (orderIndex === -1) throw new Error("Order not found");
+
+    const stamped = nowIso();
+    const received = applyReceive(data.orders[orderIndex], input.quantity, stamped);
+    const current = data.items[itemIndex];
+    const quantity = Math.max(0, roundOrderQty(current.quantity + received.applied));
+    const item: InventoryItem = {
+      ...current,
+      quantity,
+      updatedAt: stamped,
+      lastAlertSentAt:
+        quantity > current.lowStockThreshold ? null : current.lastAlertSentAt,
+    };
+    data.items[itemIndex] = item;
+    data.orders[orderIndex] = received.order;
+    await writeData(data);
+    return { item, order: received.order, ...orderFlags(data, item.id) };
+  });
+}
+
+export async function cancelStockOrder(input: {
+  itemId: string;
+  orderId: string;
+}): Promise<{
+  order: StockOrder;
+  orders: StockOrder[];
+  onOrder: number;
+  orderOverdue: boolean;
+  item: InventoryItem;
+}> {
+  return withInventory(async () => {
+    const data = await readData();
+    const item = data.items.find((row) => row.id === input.itemId);
+    if (!item) throw new Error("Material not found");
+    const orderIndex = data.orders.findIndex(
+      (order) => order.id === input.orderId && order.itemId === input.itemId
+    );
+    if (orderIndex === -1) throw new Error("Order not found");
+    const stamped = nowIso();
+    const order = cancelStockOrderRecord(data.orders[orderIndex], stamped);
+    data.orders[orderIndex] = order;
+    const onOrder = openQuantityForItem(data.orders, item.id);
+    let saved = item;
+    if (
+      item.quantity <= item.lowStockThreshold &&
+      !isCoveredByOpenOrders(item, onOrder)
+    ) {
+      saved = { ...item, lastAlertSentAt: null };
+      const index = data.items.findIndex((row) => row.id === item.id);
+      data.items[index] = saved;
+    }
+    await writeData(data);
+    return { order, item: saved, ...orderFlags(data, item.id) };
+  });
 }

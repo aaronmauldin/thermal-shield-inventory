@@ -5,6 +5,7 @@ import {
   listItems,
   listLineItemTemplates,
   listTrucks,
+  openOrderQuantities,
   setJobberConnection,
   upsertJobberTruckJobs,
 } from "./db";
@@ -52,6 +53,8 @@ export type JobberJob = {
 export type EstimatedMaterial = LineItemTemplateMaterial & {
   stockOnHand: number;
   shortfall: number;
+  /** Outstanding units already ordered. Zero when nobody tapped Ordered. */
+  onOrder: number;
 };
 
 export type EstimatedJob = {
@@ -610,7 +613,8 @@ function materialNeeded(
 function scaleMaterials(
   materials: LineItemTemplateMaterial[],
   lineQty: number,
-  stockById: Map<string, InventoryItem>
+  stockById: Map<string, InventoryItem>,
+  onOrderByItemId: ReadonlyMap<string, number>
 ): EstimatedMaterial[] {
   return materials.map((m) => {
     const needed = materialNeeded(m, lineQty);
@@ -620,6 +624,7 @@ function scaleMaterials(
       quantity: needed,
       stockOnHand: onHand,
       shortfall: Math.max(0, needed - onHand),
+      onOrder: onOrderByItemId.get(m.itemId) ?? 0,
     };
   });
 }
@@ -634,6 +639,7 @@ function mergeMaterials(list: EstimatedMaterial[]): EstimatedMaterial[] {
     }
     cur.quantity = Math.round((cur.quantity + row.quantity) * 1000) / 1000;
     cur.shortfall = Math.max(0, cur.quantity - cur.stockOnHand);
+    cur.onOrder = Math.max(cur.onOrder, row.onOrder);
   }
   return [...map.values()].sort((a, b) => a.itemName.localeCompare(b.itemName));
 }
@@ -641,7 +647,8 @@ function mergeMaterials(list: EstimatedMaterial[]): EstimatedMaterial[] {
 export function estimateJobsFromTemplates(
   jobs: JobberJob[],
   templates: LineItemTemplate[],
-  items: InventoryItem[]
+  items: InventoryItem[],
+  onOrderByItemId: ReadonlyMap<string, number> = new Map()
 ): EstimatedJob[] {
   const byName = new Map(
     templates.map((t) => [normalizeLineName(t.name), t] as const)
@@ -669,7 +676,12 @@ export function estimateJobsFromTemplates(
         matched: true,
         templateId: template.id,
         templateName: template.name,
-        materials: scaleMaterials(template.materials, li.quantity, stockById),
+        materials: scaleMaterials(
+          template.materials,
+          li.quantity,
+          stockById,
+          onOrderByItemId
+        ),
       };
     });
 
@@ -708,9 +720,12 @@ export async function buildJobberEstimates(
   meta: JobFetchMeta;
 }> {
   const configured = await jobberConfigured();
-  const templates = await listLineItemTemplates();
-  const items = await listItems();
-  const connection = await getJobberConnection();
+  const [templates, items, connection, onOrderByItemId] = await Promise.all([
+    listLineItemTemplates(),
+    listItems(),
+    getJobberConnection(),
+    openOrderQuantities(),
+  ]);
   const resolvedRange = range
     ? {
         from: range.from,
@@ -744,7 +759,12 @@ export async function buildJobberEstimates(
     resolvedRange || undefined,
     options
   );
-  const estimated = estimateJobsFromTemplates(jobs, templates, items);
+  const estimated = estimateJobsFromTemplates(
+    jobs,
+    templates,
+    items,
+    onOrderByItemId
+  );
   const totals = mergeMaterials(estimated.flatMap((j) => j.materials));
 
   return {

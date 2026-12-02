@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { InventoryDashboard } from "@/components/InventoryDashboard";
-import type { Category, InventoryItem } from "@/lib/types";
+import type { Category, StockListItem } from "@/lib/types";
 
 export default function HomePage() {
-  const [items, setItems] = useState<InventoryItem[] | null>(null);
+  const [items, setItems] = useState<StockListItem[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [error, setError] = useState("");
 

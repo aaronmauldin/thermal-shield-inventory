@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { compressPhoto } from "@/lib/compressPhoto";
+import { OrderSheet } from "@/components/OrderSheet";
 import {
   categoryName,
   stockStatus,
   type Category,
   type InventoryItem,
+  type StockListItem,
 } from "@/lib/types";
 import { StatusBadge } from "./StatusBadge";
 import {
@@ -17,7 +19,7 @@ import {
 } from "@/components/Emblems";
 
 type Props = {
-  initialItems: InventoryItem[];
+  initialItems: StockListItem[];
   categories: Category[];
 };
 
@@ -27,6 +29,7 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
   const [filter, setFilter] = useState<"all" | "attention">("all");
   const [items, setItems] = useState(initialItems);
   const [photoError, setPhotoError] = useState("");
+  const [ordering, setOrdering] = useState<StockListItem | null>(null);
 
   useEffect(() => {
     setItems(initialItems);
@@ -60,7 +63,9 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
   }, [items, query, category, filter]);
 
   function applyItem(next: InventoryItem) {
-    setItems((prev) => prev.map((row) => (row.id === next.id ? next : row)));
+    setItems((prev) =>
+      prev.map((row) => (row.id === next.id ? { ...row, ...next } : row))
+    );
   }
 
   return (
@@ -156,28 +161,35 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
             </div>
           ) : (
             needsAttention.slice(0, 4).map((item) => (
-              <Link
-                key={item.id}
-                href={`/items/${item.id}`}
-                className="panel attention-row"
-              >
-                {item.photo ? (
-                  <span className="thumb-photo" aria-hidden>
-                    <img src={item.photo} alt="" />
+              <article key={item.id} className="panel attention-row">
+                <Link href={`/items/${item.id}`} className="attention-main">
+                  {item.photo ? (
+                    <span className="thumb-photo" aria-hidden>
+                      <img src={item.photo} alt="" />
+                    </span>
+                  ) : (
+                    <span className="thumb-icon warn" aria-hidden>
+                      <WarnEmblem size={20} />
+                    </span>
+                  )}
+                  <span className="thumb-copy">
+                    <strong>{item.name}</strong>
+                    <span>
+                      Low stock: {item.quantity} {item.unit} left
+                      {item.onOrder ? ` · ${item.onOrder} on order` : ""}
+                      {item.orderOverdue ? " · Overdue" : ""}
+                    </span>
                   </span>
-                ) : (
-                  <span className="thumb-icon warn" aria-hidden>
-                    <WarnEmblem size={20} />
-                  </span>
-                )}
-                <span className="thumb-copy">
-                  <strong>{item.name}</strong>
-                  <span>
-                    Low stock: {item.quantity} {item.unit} left
-                  </span>
-                </span>
+                </Link>
                 <StatusBadge item={item} />
-              </Link>
+                <button
+                  type="button"
+                  className="btn btn-accent attention-order"
+                  onClick={() => setOrdering(item)}
+                >
+                  Ordered
+                </button>
+              </article>
             ))
           )}
         </div>
@@ -228,6 +240,12 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                     <span>
                       Min {item.lowStockThreshold} {item.unit}
                     </span>
+                    {item.onOrder ? (
+                      <span>
+                        {item.onOrder} on order
+                        {item.orderOverdue ? " · Overdue" : ""}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
 
@@ -237,6 +255,15 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                     <strong className="qty-value">{item.quantity}</strong>
                   </div>
                   <div className="row-actions">
+                    {status !== "ok" ? (
+                      <button
+                        type="button"
+                        className="btn btn-accent"
+                        onClick={() => setOrdering(item)}
+                      >
+                        Ordered
+                      </button>
+                    ) : null}
                     <Link href={`/items/${item.id}`} className="btn btn-secondary edit-btn">
                       Edit
                     </Link>
@@ -247,6 +274,27 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
           })
         )}
       </section>
+
+      {ordering ? (
+        <OrderSheet
+          item={ordering}
+          onOrder={ordering.onOrder ?? 0}
+          onClose={() => setOrdering(null)}
+          onDone={(result) => {
+            setItems((prev) =>
+              prev.map((row) =>
+                row.id === ordering.id
+                  ? {
+                      ...row,
+                      ...(result.onOrder > 0 ? { onOrder: result.onOrder } : { onOrder: undefined }),
+                      orderOverdue: result.orderOverdue || undefined,
+                    }
+                  : row
+              )
+            );
+          }}
+        />
+      ) : null}
     </div>
   );
 }

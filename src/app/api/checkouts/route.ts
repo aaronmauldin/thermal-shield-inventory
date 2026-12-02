@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { checkoutMaterials, getItem, listCheckouts } from "@/lib/db";
+import { checkoutMaterials, getItem, listCheckouts, listOrders } from "@/lib/db";
+import { openQuantityForItem } from "@/lib/orders";
 import { assignedTruckIds } from "@/lib/auth";
 import { stockAlertWorsened } from "@/lib/email";
 import { requireAdmin, requireUser, forbidWrongTruck } from "@/lib/guard";
@@ -73,7 +74,13 @@ export async function POST(request: Request) {
       alert = await sendLowStockAlertsNow(false, forceIds).catch(() => null);
     }
 
-    return NextResponse.json({ ...result, alert }, { status: 201 });
+    const orders = await listOrders();
+    const items = result.items.map((item) => {
+      const onOrder = openQuantityForItem(orders, item.id);
+      return onOrder > 0 ? { ...item, onOrder } : item;
+    });
+
+    return NextResponse.json({ ...result, items, alert }, { status: 201 });
   } catch (err) {
     return NextResponse.json(
       {

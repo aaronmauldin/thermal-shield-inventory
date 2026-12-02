@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { createItem, listCategories, listItems } from "@/lib/db";
+import { createItem, listCategories, listStockRows } from "@/lib/db";
 import { requireAdmin, requireUser } from "@/lib/guard";
 import { triggerLowStockAlerts } from "@/lib/run-alerts";
 import { stockMissingResponse } from "@/lib/stock-missing-response";
@@ -8,7 +8,7 @@ export async function GET() {
   const { error } = await requireUser();
   if (error) return error;
   try {
-    const items = await listItems();
+    const items = await listStockRows();
     return NextResponse.json(items);
   } catch (err) {
     const missing = stockMissingResponse(err);

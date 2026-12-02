@@ -1,4 +1,5 @@
-import { getSettings, listCategories, listItems, markAlertSent } from "./db";
+import { getSettings, listCategories, listItems, listOrders, markAlertSent } from "./db";
+import { isCoveredByOpenOrders, openQuantityForItem } from "./orders";
 import { sendPushToAll } from "./push";
 import { categoryName, stockStatus, type InventoryItem } from "./types";
 
@@ -28,15 +29,21 @@ export function stockAlertWorsened(
 function buildEmailContent(
   company: string,
   lowItems: InventoryItem[],
-  categories: Awaited<ReturnType<typeof listCategories>>
+  categories: Awaited<ReturnType<typeof listCategories>>,
+  onOrderFor: (item: InventoryItem) => number = () => 0
 ) {
   const rows = lowItems
     .map((item) => {
       const status = stockStatus(item) === "out" ? "OUT" : "LOW";
+      const onOrder = onOrderFor(item);
+      const qtyText =
+        onOrder > 0
+          ? `${item.quantity} ${item.unit} (${onOrder} on order)`
+          : `${item.quantity} ${item.unit}`;
       return `<tr>
         <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;">${item.name}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;">${categoryName(categories, item.category)}</td>
-        <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;font-weight:700;color:${status === "OUT" ? "#b91c1c" : "#c2410c"};">${item.quantity} ${item.unit}</td>
+        <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;font-weight:700;color:${status === "OUT" ? "#b91c1c" : "#c2410c"};">${qtyText}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;">${item.lowStockThreshold} ${item.unit}</td>
         <td style="padding:10px 12px;border-bottom:1px solid #e5e7eb;">${item.location || "—"}</td>
       </tr>`;
@@ -67,16 +74,21 @@ function buildEmailContent(
   `;
 
   const text = lowItems
-    .map(
-      (item) =>
-        `${item.name}: ${item.quantity} ${item.unit} (min ${item.lowStockThreshold}) — ${item.location}`
-    )
+    .map((item) => {
+      const line = `${item.name}: ${item.quantity} ${item.unit} (min ${item.lowStockThreshold}) — ${item.location}`;
+      const onOrder = onOrderFor(item);
+      return onOrder > 0 ? `${line} — ${onOrder} on order` : line;
+    })
     .join("\n");
 
   return { html, text };
 }
 
-function buildPushCopy(company: string, lowItems: InventoryItem[]) {
+function buildPushCopy(
+  company: string,
+  lowItems: InventoryItem[],
+  onOrderFor: (item: InventoryItem) => number = () => 0
+) {
   const out = lowItems.filter((item) => stockStatus(item) === "out");
   const low = lowItems.filter((item) => stockStatus(item) === "low");
   const title =
@@ -86,7 +98,9 @@ function buildPushCopy(company: string, lowItems: InventoryItem[]) {
 
   const names = lowItems.slice(0, 3).map((item) => {
     const status = stockStatus(item) === "out" ? "OUT" : "LOW";
-    return `${item.name} (${status} ${item.quantity} ${item.unit})`;
+    const onOrder = onOrderFor(item);
+    const extra = onOrder > 0 ? `, ${onOrder} on order` : "";
+    return `${item.name} (${status} ${item.quantity} ${item.unit}${extra})`;
   });
   const more =
     lowItems.length > 3 ? ` +${lowItems.length - 3} more` : "";
@@ -157,13 +171,14 @@ async function sendEmailForItems(
   lowItems: InventoryItem[],
   categories: Awaited<ReturnType<typeof listCategories>>,
   alertEmail: string,
-  settings: Awaited<ReturnType<typeof getSettings>>
+  settings: Awaited<ReturnType<typeof getSettings>>,
+  onOrderFor: (item: InventoryItem) => number = () => 0
 ): Promise<{ sent: boolean; reason?: string }> {
   if (!alertEmail) {
     return { sent: false, reason: "No alert email configured" };
   }
 
-  const { html, text } = buildEmailContent(company, lowItems, categories);
+  const { html, text } = buildEmailContent(company, lowItems, categories, onOrderFor);
   const subject = `[${company}] ${lowItems.length} inventory item${lowItems.length === 1 ? "" : "s"} low`;
 
   const resendKey = process.env.RESEND_API_KEY || "";
@@ -238,10 +253,16 @@ export async function sendLowStockAlerts(
     };
   }
 
-  const [items, categories] = await Promise.all([listItems(), listCategories()]);
+  const [items, categories, orders] = await Promise.all([
+    listItems(),
+    listCategories(),
+    listOrders(),
+  ]);
+  const onOrderFor = (item: InventoryItem) => openQuantityForItem(orders, item.id);
   const forced = new Set(forceIds);
   const lowItems = items.filter((item) => {
     if (stockStatus(item) === "ok") return false;
+    if (isCoveredByOpenOrders(item, onOrderFor(item))) return false;
     if (force) return true;
     if (forced.has(item.id)) return true;
     return isDueForAlert(item);
@@ -271,7 +292,8 @@ export async function sendLowStockAlerts(
       lowItems,
       categories,
       settings.alertEmail,
-      settings
+      settings,
+      onOrderFor
     );
     emailSent = emailResult.sent;
     if (!emailResult.sent && emailResult.reason) {
@@ -282,7 +304,7 @@ export async function sendLowStockAlerts(
   }
 
   try {
-    const pushCopy = buildPushCopy(company, lowItems);
+    const pushCopy = buildPushCopy(company, lowItems, onOrderFor);
     const pushResult = await sendPushToAll({
       title: pushCopy.title,
       body: pushCopy.body,
