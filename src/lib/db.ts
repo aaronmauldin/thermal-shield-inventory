@@ -34,6 +34,19 @@ import {
 import { compareJobsBySchedule, formatYmdInZone, parseJobberNameList, todayYmd } from "./jobSort";
 import { applyDemoUsageJobs } from "./demoUsage";
 import { StockDataMissingError } from "./stock-missing";
+import {
+  addCustomChecklistEntry,
+  addStockChecklistEntry,
+  checklistDate,
+  cleanChecklistName,
+  cleanChecklistPhoto,
+  normalizeChecklistEntries,
+  removeChecklistEntry,
+  stockChoices,
+  toggleChecklistEntry,
+  viewChecklist,
+  type ChecklistView,
+} from "./checklist";
 
 const defaultSettings: AppSettings = {
   alertEmail: "",
@@ -102,6 +115,7 @@ function needsPersistMigration(parsed: Partial<AppData>): boolean {
     !parsed.insulationTally ||
     !Array.isArray(parsed.lineItemTemplates) ||
     !Array.isArray(parsed.orders) ||
+    !Array.isArray(parsed.checklists) ||
     trucksNeedStock ||
     jobsNeedBags
   );
@@ -386,6 +400,7 @@ function normalizeData(raw: Partial<AppData>): AppData {
     lineItemTemplates,
     jobber,
     orders: normalizeOrders(raw.orders),
+    checklists: normalizeChecklistEntries(raw.checklists),
   };
 }
 
@@ -513,6 +528,7 @@ function buildSeedData(): AppData {
     lineItemTemplates: [],
     jobber: null,
     orders: [],
+    checklists: [],
     items: seedItems.map((item) => ({
       ...item,
       unitCost: item.unitCost ?? 0,
@@ -2378,5 +2394,92 @@ export async function cancelStockOrder(input: {
     }
     await writeData(data);
     return { order, item: saved, ...orderFlags(data, item.id) };
+  });
+}
+
+export type MyChecklist = {
+  today: string;
+  entries: ChecklistView[];
+  stock: { id: string; name: string; photo: string | null }[];
+};
+
+function checklistPayload(data: AppData, userId: string): MyChecklist {
+  const today = checklistDate();
+  const stock = data.items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    photo: item.photo || null,
+  }));
+  return {
+    today,
+    entries: viewChecklist(data.checklists, userId, stock, today),
+    stock: stockChoices(stock),
+  };
+}
+
+export async function getMyChecklist(userId: string): Promise<MyChecklist> {
+  const data = await readData();
+  return checklistPayload(data, userId);
+}
+
+export async function addMyStockChecklist(userId: string, stockItemId: string) {
+  return withInventory(async () => {
+    const data = await readData();
+    const stock = data.items.find((item) => item.id === stockItemId);
+    data.checklists = addStockChecklistEntry(
+      data.checklists,
+      userId,
+      stock ? { id: stock.id, name: stock.name, photo: stock.photo } : null,
+      randomUUID(),
+      nowIso()
+    );
+    await writeData(data);
+    return checklistPayload(data, userId);
+  });
+}
+
+export async function addMyCustomChecklist(
+  userId: string,
+  name: unknown,
+  photo: unknown
+) {
+  const cleanName = cleanChecklistName(name);
+  const cleanPhoto = cleanChecklistPhoto(photo);
+  return withInventory(async () => {
+    const data = await readData();
+    data.checklists = addCustomChecklistEntry(
+      data.checklists,
+      userId,
+      cleanName,
+      cleanPhoto,
+      randomUUID(),
+      nowIso()
+    );
+    await writeData(data);
+    return checklistPayload(data, userId);
+  });
+}
+
+export async function removeMyChecklistItem(userId: string, id: string) {
+  return withInventory(async () => {
+    const data = await readData();
+    data.checklists = removeChecklistEntry(data.checklists, id, userId);
+    await writeData(data);
+    return checklistPayload(data, userId);
+  });
+}
+
+export async function toggleMyChecklistItem(userId: string, id: string) {
+  return withInventory(async () => {
+    const data = await readData();
+    data.checklists = toggleChecklistEntry(
+      data.checklists,
+      id,
+      userId,
+      checklistDate(),
+      nowIso()
+    );
+    await writeData(data);
+    return checklistPayload(data, userId);
   });
 }

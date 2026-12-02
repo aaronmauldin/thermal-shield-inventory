@@ -8,6 +8,7 @@ import { homeForRole } from "@/lib/roles";
 import {
   CalendarEmblem,
   ChartEmblem,
+  CheckEmblem,
   CheckoutEmblem,
   HistoryEmblem,
   InventoryEmblem,
@@ -135,6 +136,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               >
                 Trucks
               </TopLink>
+              <TopLink
+                href="/checklist"
+                active={pathname.startsWith("/checklist")}
+                icon={CheckEmblem}
+              >
+                Checklist
+              </TopLink>
             </>
           ) : (
             <>
@@ -182,6 +190,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 icon={HistoryEmblem}
               >
                 History
+              </TopLink>
+              <TopLink
+                href="/checklist"
+                active={pathname.startsWith("/checklist")}
+                icon={CheckEmblem}
+              >
+                Checklist
               </TopLink>
             </>
           )}

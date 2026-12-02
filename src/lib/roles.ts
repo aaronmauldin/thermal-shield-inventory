@@ -11,6 +11,8 @@ export function isCrewAllowedPath(pathname: string) {
     pathname === "/trucks" ||
     pathname.startsWith("/trucks/") ||
     pathname === "/tally" ||
-    pathname.startsWith("/tally/")
+    pathname.startsWith("/tally/") ||
+    pathname === "/checklist" ||
+    pathname.startsWith("/checklist/")
   );
 }

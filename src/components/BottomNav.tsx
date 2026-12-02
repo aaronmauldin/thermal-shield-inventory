@@ -59,6 +59,27 @@ const links = [
     ),
   },
   {
+    href: "/checklist",
+    label: "List",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
+        <path
+          d="M9 7h10M9 12h10M9 17h10"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+        <path
+          d="m4.5 7 1.2 1.2L8 6M4.5 12l1.2 1.2L8 11M5 17h.01"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    ),
+  },
+  {
     href: "/more",
     label: "More",
     icon: (
@@ -77,7 +98,12 @@ const links = [
 export function BottomNav({ crew = false }: { crew?: boolean }) {
   const pathname = usePathname();
   const visible = crew
-    ? links.filter((link) => link.href === "/checkout" || link.href === "/trucks")
+    ? links.filter(
+        (link) =>
+          link.href === "/checkout" ||
+          link.href === "/trucks" ||
+          link.href === "/checklist"
+      )
     : links;
 
   return (
