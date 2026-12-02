@@ -2432,6 +2432,86 @@ code {
   padding: 14px 16px;
 }
 
+.attention-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  grid-column: 1 / 3;
+}
+
+.attention-order {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.order-panel {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.order-panel-head,
+.order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.order-panel-head {
+  justify-content: space-between;
+}
+
+.order-actions .btn {
+  flex: 1 1 140px;
+}
+
+.order-list {
+  display: grid;
+  gap: 10px;
+}
+
+.order-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+}
+
+.order-overdue {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-weight: 800;
+}
+
+.order-partial {
+  display: grid;
+  gap: 10px;
+}
+
+.order-history summary {
+  font-weight: 800;
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+.order-history ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.order-sheet .hint {
+  margin: 6px 0 12px;
+}
+
 .thumb-icon {
   width: 44px;
   height: 44px;

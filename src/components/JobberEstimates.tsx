@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { supplyNote } from "@/lib/orders";
 import { formatQty } from "@/lib/usage";
 import { formatJobDateLabel } from "@/lib/jobSort";
 import type { EstimatedJob, EstimatedMaterial } from "@/lib/jobber";
@@ -484,9 +485,11 @@ export function JobberEstimates() {
                             row.shortfall > 0 ? "money-neg" : "money-pos"
                           }
                         >
-                          {row.shortfall > 0
-                            ? formatQty(row.shortfall)
-                            : "OK"}
+                          {supplyNote(
+                            row.shortfall > 0 ? formatQty(row.shortfall) : "OK",
+                            row.onOrder,
+                            formatQty(row.onOrder)
+                          )}
                         </td>
                       </tr>
                     ))}

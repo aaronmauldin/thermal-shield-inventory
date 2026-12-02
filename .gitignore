@@ -39,6 +39,8 @@ yarn-error.log*
 
 # local inventory database
 /data/inventory.json
+/data/inventory.version
+/data/inventory.json.tmp
 /data/push-subscriptions.json
 /data/jobber-jobs-cache.json
 /data/auth.json

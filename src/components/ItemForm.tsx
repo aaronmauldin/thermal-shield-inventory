@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import type { Category, InventoryItem } from "@/lib/types";
+import { ItemOrders } from "@/components/ItemOrders";
+import type { Category, InventoryItem, StockOrder } from "@/lib/types";
 
 type Props = {
   item?: InventoryItem;
   categories?: Category[];
+  orders?: StockOrder[];
 };
 
-export function ItemForm({ item, categories: initialCategories }: Props) {
+export function ItemForm({ item, categories: initialCategories, orders = [] }: Props) {
   const router = useRouter();
   const editing = Boolean(item);
   const [categories, setCategories] = useState<Category[]>(initialCategories ?? []);
@@ -118,7 +120,19 @@ export function ItemForm({ item, categories: initialCategories }: Props) {
     );
   }
 
+  const openOrders = orders.filter((order) => order.status === "open");
+
   return (
+    <>
+    {editing && item ? (
+      <ItemOrders
+        item={item}
+        orders={orders}
+        onQuantity={(quantity) =>
+          setForm((prev) => ({ ...prev, quantity: String(quantity) }))
+        }
+      />
+    ) : null}
     <form className="panel form-panel animate-rise" onSubmit={onSubmit}>
       <div className="form-grid">
         <div className="field" style={{ gridColumn: "1 / -1" }}>
@@ -176,6 +190,12 @@ export function ItemForm({ item, categories: initialCategories }: Props) {
             value={form.quantity}
             onChange={(e) => setForm({ ...form, quantity: e.target.value })}
           />
+          {openOrders.length > 0 ? (
+            <span className="hint">
+              Saving this count does not close an order. When the material
+              arrives, tap Received above.
+            </span>
+          ) : null}
         </div>
 
         <div className="field">
@@ -248,5 +268,6 @@ export function ItemForm({ item, categories: initialCategories }: Props) {
         </div>
       </div>
     </form>
+    </>
   );
 }

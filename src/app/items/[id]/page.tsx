@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { ItemForm } from "@/components/ItemForm";
 import { StockMissingNotice } from "@/components/StockMissingNotice";
-import { getItem, listCategories } from "@/lib/db";
+import { getEditableItem } from "@/lib/db";
 import { requireAdminPage } from "@/lib/guard";
 import { isStockDataMissing } from "@/lib/stock-missing";
 
@@ -14,8 +14,12 @@ export default async function EditItemPage({ params }: Props) {
   const { id } = await params;
   let item;
   let categories;
+  let orders;
   try {
-    [item, categories] = await Promise.all([getItem(id), listCategories()]);
+    const loaded = await getEditableItem(id);
+    item = loaded.item;
+    categories = loaded.categories;
+    orders = loaded.orders;
   } catch (err) {
     if (isStockDataMissing(err)) return <StockMissingNotice showSettingsLink />;
     throw err;
@@ -26,7 +30,7 @@ export default async function EditItemPage({ params }: Props) {
     <div className="animate-rise">
       <h1 className="page-title">Edit material</h1>
       <p className="page-sub">Update counts, location, or alert threshold.</p>
-      <ItemForm item={item} categories={categories} />
+      <ItemForm item={item} categories={categories} orders={orders} />
     </div>
   );
 }

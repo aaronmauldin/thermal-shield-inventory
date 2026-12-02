@@ -199,6 +199,34 @@ export interface JobberConnection {
   lastJobSyncAt?: string;
 }
 
+export type StockOrderStatus = "open" | "received" | "cancelled";
+
+/** A note that materials were ordered. Not a purchase order system. */
+export interface StockOrder {
+  id: string;
+  itemId: string;
+  itemName: string;
+  unit: string;
+  quantityOrdered: number;
+  quantityReceived: number;
+  vendor: string;
+  /** YYYY-MM-DD, or null when nobody set a date */
+  expectedDate: string | null;
+  note: string;
+  status: StockOrderStatus;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+  createdBy: string;
+}
+
+export type StockListItem = InventoryItem & {
+  /** Outstanding units on open orders. Omitted when zero. */
+  onOrder?: number;
+  /** True when an open order is past its date or has been open too long. */
+  orderOverdue?: boolean;
+};
+
 export interface AppData {
   items: InventoryItem[];
   categories: Category[];
@@ -209,6 +237,7 @@ export interface AppData {
   lineItemTemplates: LineItemTemplate[];
   jobber: JobberConnection | null;
   settings: AppSettings;
+  orders: StockOrder[];
 }
 
 export function normalizeLineName(name: string): string {

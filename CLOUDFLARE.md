@@ -50,6 +50,23 @@ Works on phones that saved TSI INV to the Home Screen (required on iPhone).
 
 Push fires when stock is checked out / adjusted and hits low or out (same path as email).
 
+## Stock saves (do not skip on the next deploy)
+
+Two people saving at the same time used to be able to wipe each other's checkout or count. The next deploy fixes that.
+
+You do **not** create anything in the Cloudflare dashboard and you do **not** run `cf-setup` again. Deploy as usual (`npm run deploy`). Cloudflare creates one small database (a Durable Object named `InventoryStore`, binding `INVENTORY_STORE`) the first time this version goes out. It is included on the free plan.
+
+The existing KV namespace (`INVENTORY_KV`, key `inventory-data`) stays. The first time someone opens the app, today's stock is copied into the new database. Sample materials are not loaded if real stock is already there. The copy can run more than once and will not overwrite stock that is already in the new database. KV is not deleted.
+
+Nothing else changes until someone taps **Ordered**. Backup and restore in Settings work the same way and still use the restore code.
+
+If you ever need the previous version back:
+
+1. In the app, Settings → download a backup first. That file has the latest counts.
+2. Deploy the previous version.
+3. The previous version reads KV. This version also copies each save back to KV, so KV is usually up to date, but two saves at the same instant can leave KV one save behind. The downloaded backup is the safe copy.
+4. If counts look old after the rollback, restore that backup. The old app does not show orders. Do not delete the KV namespace or the `InventoryStore` database if you might move forward again.
+
 ## Local development
 
 ```bash
