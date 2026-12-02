@@ -295,6 +295,22 @@ textarea {
   color: var(--danger);
 }
 
+.cost-known,
+.cost-missing {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cost-known {
+  color: var(--ink-soft);
+}
+
+.cost-missing {
+  color: var(--danger);
+}
+
 .bottom-nav {
   position: fixed;
   left: 50%;

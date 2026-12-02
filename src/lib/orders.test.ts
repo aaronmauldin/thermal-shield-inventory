@@ -5,9 +5,12 @@ import {
   cancelStockOrderRecord,
   isCoveredByOpenOrders,
   isOrderOverdue,
+  netUsedInWindow,
   openQuantityForItem,
   suggestOrderQty,
+  suggestReorderQty,
   supplyNote,
+  usageSuggestionNote,
 } from "./orders";
 import type { StockOrder } from "./types";
 
@@ -32,6 +35,46 @@ function order(patch: Partial<StockOrder> = {}): StockOrder {
 }
 
 const item = { quantity: 4, lowStockThreshold: 10 };
+
+test("reorder suggestion uses 30-day checkouts minus returns, and never drops below the low-stock minimum", () => {
+  const now = new Date("2026-12-02T15:00:00.000Z");
+  const recent = "2026-11-20T15:00:00.000Z";
+  const old = "2026-10-01T15:00:00.000Z";
+  const movements = [
+    { itemId: "foam", quantity: 10, createdAt: recent, kind: "checkout" },
+    { itemId: "foam", quantity: 4, createdAt: recent, kind: "return" },
+    { itemId: "foam", quantity: 100, createdAt: recent, kind: "transfer" },
+    { itemId: "foam", quantity: 50, createdAt: old, kind: "checkout" },
+    { itemId: "other", quantity: 9, createdAt: recent, kind: "checkout" },
+  ];
+  const used = netUsedInWindow(movements, "foam", now);
+  assert.equal(used, 6);
+
+  const quiet = suggestReorderQty({
+    quantity: 2,
+    lowStockThreshold: 8,
+    onOrder: 1,
+    netUsed: used,
+  });
+  // 6 used − 2 on hand − 1 on order = 3, and the low-stock minimum is also 6.
+  assert.equal(quiet.fromUsage, 3);
+  assert.equal(quiet.minimum, 6);
+  assert.equal(quiet.quantity, 6);
+
+  const busy = suggestReorderQty({
+    quantity: 2,
+    lowStockThreshold: 8,
+    onOrder: 1,
+    netUsed: 20,
+  });
+  assert.equal(busy.fromUsage, 17);
+  assert.equal(busy.quantity, 17);
+  assert.equal(
+    usageSuggestionNote(1416, 240, 0),
+    "Based on the last 30 days: 1,416 used, 240 on hand"
+  );
+  assert.match(usageSuggestionNote(6, 2, 1), /already on order/);
+});
 
 test("suggested order reaches one above the low-stock line", () => {
   assert.equal(suggestOrderQty(item, 0), 7);
