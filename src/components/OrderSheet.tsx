@@ -144,7 +144,7 @@ export function OrderSheet({
             Cancel
           </button>
           <button type="submit" className="btn btn-accent" disabled={busy}>
-            {busy ? "Saving..." : "Mark ordered"}
+            {busy ? "Saving..." : "Mark as ordered"}
           </button>
         </div>
       </form>

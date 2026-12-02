@@ -11,7 +11,7 @@ import {
   type InventoryItem,
   type StockListItem,
 } from "@/lib/types";
-import { StatusBadge } from "./StatusBadge";
+import { OnOrderBadge, StatusBadge } from "./StatusBadge";
 import {
   CheckEmblem,
   InventoryEmblem,
@@ -176,9 +176,8 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                     <strong>{item.name}</strong>
                     <span>
                       Low stock: {item.quantity} {item.unit} left
-                      {item.onOrder ? ` · ${item.onOrder} on order` : ""}
-                      {item.orderOverdue ? " · Overdue" : ""}
                     </span>
+                    <OnOrderBadge quantity={item.onOrder} overdue={item.orderOverdue} />
                   </span>
                 </Link>
                 <StatusBadge item={item} />
@@ -187,7 +186,7 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                   className="btn btn-accent attention-order"
                   onClick={() => setOrdering(item)}
                 >
-                  Ordered
+                  Mark as ordered
                 </button>
               </article>
             ))
@@ -232,7 +231,10 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                         {item.name}
                       </Link>
                     </div>
-                    <StatusBadge item={item} />
+                    <span className="item-badges">
+                      <StatusBadge item={item} />
+                      <OnOrderBadge quantity={item.onOrder} overdue={item.orderOverdue} />
+                    </span>
                   </div>
                   <div className="item-meta">
                     <span>{categoryName(categories, item.category)}</span>
@@ -240,12 +242,6 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                     <span>
                       Min {item.lowStockThreshold} {item.unit}
                     </span>
-                    {item.onOrder ? (
-                      <span>
-                        {item.onOrder} on order
-                        {item.orderOverdue ? " · Overdue" : ""}
-                      </span>
-                    ) : null}
                   </div>
                 </div>
 
@@ -261,7 +257,7 @@ export function InventoryDashboard({ initialItems, categories }: Props) {
                         className="btn btn-accent"
                         onClick={() => setOrdering(item)}
                       >
-                        Ordered
+                        Mark as ordered
                       </button>
                     ) : null}
                     <Link href={`/items/${item.id}`} className="btn btn-secondary edit-btn">

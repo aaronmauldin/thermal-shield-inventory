@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { OrderSheet } from "@/components/OrderSheet";
+import { OnOrderBadge } from "@/components/StatusBadge";
 import { isOrderOverdue, outstandingQty } from "@/lib/orders";
 import { todayYmd } from "@/lib/jobSort";
 import type { InventoryItem, StockOrder } from "@/lib/types";
@@ -75,12 +76,17 @@ export function ItemOrders({
       <div className="order-panel-head">
         <div>
           <p className="eyebrow">Supply</p>
-          <h2 className="section-title">
-            {onOrder > 0 ? `${onOrder} ${item.unit} on order` : "Nothing on order"}
-          </h2>
+          {onOrder > 0 ? (
+            <OnOrderBadge
+              quantity={onOrder}
+              overdue={open.some((order) => isOrderOverdue(order, new Date(), today))}
+            />
+          ) : (
+            <h2 className="section-title">Nothing on order</h2>
+          )}
         </div>
         <button type="button" className="btn btn-accent" onClick={() => setOrdering(true)}>
-          Ordered
+          Mark as ordered
         </button>
       </div>
 
