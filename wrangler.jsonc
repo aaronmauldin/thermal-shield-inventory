@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "tsi-inv",
-  "main": ".open-next/worker.js",
+  "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-08-06",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {
@@ -13,5 +13,22 @@
       "binding": "INVENTORY_KV",
       "id": "8e13ee37e29a4ee386f645458bac206a"
     }
-  ]
+  ],
+  // Kept so this build can be deployed after InventoryStore exists.
+  // The app does not call it. Do not remove the class or this block:
+  // that would delete the database.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INVENTORY_STORE",
+        "class_name": "InventoryStore"
+      }
+    ]
+  },
+  "exports": {
+    "InventoryStore": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
 }
