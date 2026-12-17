@@ -1803,6 +1803,14 @@ code {
   font-weight: 600;
 }
 
+.job-used-block {
+  border-top: 4px solid #1e6fd9;
+}
+
+.job-select-block {
+  border-top: 4px solid #f5a623;
+}
+
 .used-materials {
   display: grid;
   gap: 12px;
