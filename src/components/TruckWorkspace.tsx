@@ -135,8 +135,15 @@ export function TruckWorkspace({ truckId }: Props) {
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId) || null;
   const otherJobs = jobs.filter((job) => job.id !== selectedJobId);
-  const bagStock = useMemo(() => stock.filter(isBagItem), [stock]);
-  const otherStock = useMemo(() => stock.filter((item) => !isBagItem(item)), [stock]);
+  const bagStock = useMemo(
+    () => stock.filter((item) => item.quantity > 0 && isBagItem(item)),
+    [stock]
+  );
+  const otherStock = useMemo(
+    () => stock.filter((item) => item.quantity > 0 && !isBagItem(item)),
+    [stock]
+  );
+  const hasStockToSend = stock.some((item) => item.quantity > 0);
   const usedOther = useMemo(
     () => (selectedJob?.materials || []).filter((item) => !isBagItem(item)),
     [selectedJob]
@@ -192,7 +199,7 @@ export function TruckWorkspace({ truckId }: Props) {
     }
     if (data.truck) {
       setTruck(data.truck);
-      setStock((data.truck.stock || []).filter((item: TruckStockItem) => item.quantity > 0));
+      setStock(data.truck.stock || []);
     }
   }
 
@@ -290,7 +297,7 @@ export function TruckWorkspace({ truckId }: Props) {
       applyJobResult(data);
       setSelected({});
       setQtyDraft({});
-      setMessage("Used on job — removed from truck stock.");
+      setMessage("Used on job. The count on the truck was updated.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not use materials");
     } finally {
@@ -566,13 +573,13 @@ export function TruckWorkspace({ truckId }: Props) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not send material");
-      const nextStock = (data.truck.stock || []).filter(
-        (s: TruckStockItem) => s.quantity > 0
-      );
+      const nextStock = data.truck.stock || [];
       setTruck(data.truck);
       setStock(nextStock);
       setReturnQty({});
-      if (nextStock.length === 0) setEditingStock(false);
+      if (!nextStock.some((item: TruckStockItem) => item.quantity > 0)) {
+        setEditingStock(false);
+      }
       const movedRows = (data.returns || data.transfers || []) as {
         itemName: string;
         quantity: number;
@@ -656,7 +663,7 @@ export function TruckWorkspace({ truckId }: Props) {
           <Link href="/checkout" className="btn btn-accent">
             + Add Material
           </Link>
-          {stock.length > 0 ? (
+          {hasStockToSend ? (
             <button
               type="button"
               className="btn btn-secondary"
@@ -816,7 +823,10 @@ export function TruckWorkspace({ truckId }: Props) {
             ) : (
               <ul className="stock-lines">
                 {stock.map((item) => (
-                  <li key={item.itemId} className="stock-line">
+                  <li
+                    key={item.itemId}
+                    className={`stock-line${item.quantity === 0 ? " is-zero" : ""}`}
+                  >
                     <strong>{item.itemName}</strong>
                     <span>
                       {item.quantity} {item.unit}
@@ -829,7 +839,7 @@ export function TruckWorkspace({ truckId }: Props) {
               <Link href="/checkout" className="btn btn-accent">
                 + Add Material
               </Link>
-              {stock.length > 0 ? (
+              {hasStockToSend ? (
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -877,7 +887,8 @@ export function TruckWorkspace({ truckId }: Props) {
                 type="button"
                 className="link-quiet"
                 onClick={() => {
-                  const allSelected = stock.every(
+                  const available = stock.filter((item) => item.quantity > 0);
+                  const allSelected = available.every(
                     (item) => (returnQty[item.itemId] || 0) > 0
                   );
                   if (allSelected) {
@@ -885,17 +896,19 @@ export function TruckWorkspace({ truckId }: Props) {
                     return;
                   }
                   const next: Record<string, number> = {};
-                  for (const item of stock) next[item.itemId] = item.quantity;
+                  for (const item of available) next[item.itemId] = item.quantity;
                   setReturnQty(next);
                 }}
               >
-                {stock.every((item) => (returnQty[item.itemId] || 0) > 0)
+                {stock
+                  .filter((item) => item.quantity > 0)
+                  .every((item) => (returnQty[item.itemId] || 0) > 0)
                   ? "Clear all"
                   : "Select all"}
               </button>
             </div>
             <div className="return-lines">
-              {stock.map((item) => {
+              {stock.filter((item) => item.quantity > 0).map((item) => {
                 const qty = returnQty[item.itemId] || 0;
                 const checked = qty > 0;
                 return (
@@ -1232,7 +1245,7 @@ export function TruckWorkspace({ truckId }: Props) {
                           <strong>{material.itemName}</strong>
                           <span>
                             Used on job: {material.quantity} {material.unit}
-                            {onTruck > 0 ? ` · on truck: ${onTruck}` : ""}
+                            {` · on truck: ${onTruck}`}
                           </span>
                         </span>
                       </button>

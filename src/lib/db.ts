@@ -34,6 +34,7 @@ import {
 import { compareJobsBySchedule, formatYmdInZone, parseJobberNameList, todayYmd } from "./jobSort";
 import { applyDemoUsageJobs } from "./demoUsage";
 import { StockDataMissingError } from "./stock-missing";
+import { addToTruckLine, retainTruckStock, takeFromTruckLine } from "./truck-stock";
 import {
   addCustomChecklistEntry,
   addStockChecklistEntry,
@@ -342,7 +343,7 @@ function normalizeData(raw: Partial<AppData>): AppData {
   if (needsStockBackfill) {
     trucks = trucks.map((truck) => {
       if (Array.isArray(truck.stock)) {
-        return { ...truck, stock: truck.stock.filter((s) => s.quantity > 0) };
+        return { ...truck, stock: retainTruckStock(truck.stock) };
       }
       const map = new Map<string, TruckStockItem>();
       for (const checkout of checkouts) {
@@ -374,7 +375,7 @@ function normalizeData(raw: Partial<AppData>): AppData {
   } else {
     trucks = trucks.map((truck) => ({
       ...truck,
-      stock: (truck.stock || []).filter((s) => s.quantity > 0),
+      stock: retainTruckStock(truck.stock),
     }));
   }
 
@@ -823,26 +824,13 @@ export async function checkoutMaterials(input: {
     // Move stock onto the selected truck
     if (truckIndex >= 0) {
       const truck = data.trucks[truckIndex];
-      const stock = [...(truck.stock || [])];
-      const stockIndex = stock.findIndex((s) => s.itemId === current.id);
-      if (stockIndex >= 0) {
-        stock[stockIndex] = {
-          ...stock[stockIndex],
-          quantity: stock[stockIndex].quantity + line.quantity,
-          itemName: current.name,
-          unit: current.unit,
-        };
-      } else {
-        stock.push({
-          itemId: current.id,
-          itemName: current.name,
-          unit: current.unit,
-          quantity: line.quantity,
-        });
-      }
       data.trucks[truckIndex] = {
         ...truck,
-        stock: stock.filter((s) => s.quantity > 0),
+        stock: addToTruckLine(
+          truck.stock || [],
+          { itemId: current.id, itemName: current.name, unit: current.unit },
+          line.quantity
+        ),
         updatedAt: stamped,
       };
     }
@@ -891,16 +879,9 @@ export async function returnTruckStock(input: {
   const returns: CheckoutRecord[] = [];
 
   for (const line of lines) {
-    const stockIndex = stock.findIndex((s) => s.itemId === line.itemId);
-    if (stockIndex === -1) {
-      throw new Error("That material is not on this truck");
-    }
-    const onTruck = stock[stockIndex];
-    if (line.quantity > onTruck.quantity) {
-      throw new Error(
-        `Only ${onTruck.quantity} ${onTruck.unit} of ${onTruck.itemName} on ${truck.name}`
-      );
-    }
+    const taken = takeFromTruckLine(stock, line.itemId, line.quantity, truck.name);
+    stock = taken.stock;
+    const onTruck = taken.taken;
 
     const itemIndex = data.items.findIndex((item) => item.id === line.itemId);
     if (itemIndex === -1) {
@@ -917,13 +898,6 @@ export async function returnTruckStock(input: {
     };
     data.items[itemIndex] = item;
     updatedItems.push(item);
-
-    const left = roundQty(onTruck.quantity - line.quantity);
-    if (left <= 0) {
-      stock = stock.filter((_, i) => i !== stockIndex);
-    } else {
-      stock[stockIndex] = { ...onTruck, quantity: left };
-    }
 
     returns.push({
       id: randomUUID(),
@@ -943,7 +917,7 @@ export async function returnTruckStock(input: {
 
   const nextTruck: Truck = {
     ...truck,
-    stock: stock.filter((s) => s.quantity > 0),
+    stock: retainTruckStock(stock),
     updatedAt: stamped,
   };
   data.trucks[truckIndex] = nextTruck;
@@ -999,40 +973,12 @@ export async function moveTruckStock(input: {
   const transfers: CheckoutRecord[] = [];
 
   for (const line of lines) {
-    const stockIndex = fromStock.findIndex((s) => s.itemId === line.itemId);
-    if (stockIndex === -1) {
-      throw new Error("That material is not on this truck");
-    }
-    const onTruck = fromStock[stockIndex];
-    if (line.quantity > onTruck.quantity) {
-      throw new Error(
-        `Only ${onTruck.quantity} ${onTruck.unit} of ${onTruck.itemName} on ${fromTruck.name}`
-      );
-    }
+    const taken = takeFromTruckLine(fromStock, line.itemId, line.quantity, fromTruck.name);
+    fromStock = taken.stock;
+    const onTruck = taken.taken;
+    destStock = addToTruckLine(destStock, onTruck, line.quantity);
 
     const catalog = data.items.find((item) => item.id === line.itemId);
-    const left = roundQty(onTruck.quantity - line.quantity);
-    if (left <= 0) {
-      fromStock = fromStock.filter((_, i) => i !== stockIndex);
-    } else {
-      fromStock[stockIndex] = { ...onTruck, quantity: left };
-    }
-
-    const destLineIndex = destStock.findIndex((s) => s.itemId === line.itemId);
-    if (destLineIndex === -1) {
-      destStock.push({
-        itemId: onTruck.itemId,
-        itemName: onTruck.itemName,
-        unit: onTruck.unit,
-        quantity: line.quantity,
-      });
-    } else {
-      destStock[destLineIndex] = {
-        ...destStock[destLineIndex],
-        quantity: roundQty(destStock[destLineIndex].quantity + line.quantity),
-      };
-    }
-
     transfers.push({
       id: randomUUID(),
       itemId: onTruck.itemId,
@@ -1051,12 +997,12 @@ export async function moveTruckStock(input: {
 
   const nextFrom: Truck = {
     ...fromTruck,
-    stock: fromStock.filter((s) => s.quantity > 0),
+    stock: retainTruckStock(fromStock),
     updatedAt: stamped,
   };
   const nextDest: Truck = {
     ...destTruck,
-    stock: destStock.filter((s) => s.quantity > 0),
+    stock: retainTruckStock(destStock),
     updatedAt: stamped,
   };
   data.trucks[fromIndex] = nextFrom;
@@ -1463,12 +1409,12 @@ export async function resetInsulationTally(
 export async function getTruckStock(truckId: string): Promise<TruckStockItem[]> {
   const truck = await getTruck(truckId);
   if (!truck) return [];
-  return [...(truck.stock || [])]
-    .filter((s) => s.quantity > 0)
-    .sort((a, b) => a.itemName.localeCompare(b.itemName));
+  return retainTruckStock(truck.stock).sort((a, b) =>
+    a.itemName.localeCompare(b.itemName)
+  );
 }
 
-/** Use materials from truck stock on a job — removes them from the truck. */
+/** Use materials from truck stock on a job. The line stays on the truck, even at 0. */
 export async function useTruckMaterialsOnJob(input: {
   jobId: string;
   lines: { itemId: string; quantity: number }[];
@@ -1498,16 +1444,9 @@ export async function useTruckMaterialsOnJob(input: {
   const used: JobMaterial[] = [];
 
   for (const line of lines) {
-    const stockIndex = stock.findIndex((s) => s.itemId === line.itemId);
-    if (stockIndex === -1) {
-      throw new Error("That material is not on this truck");
-    }
-    const onTruck = stock[stockIndex];
-    if (line.quantity > onTruck.quantity) {
-      throw new Error(
-        `Only ${onTruck.quantity} ${onTruck.unit} of ${onTruck.itemName} on ${truck.name}`
-      );
-    }
+    const taken = takeFromTruckLine(stock, line.itemId, line.quantity, truck.name);
+    stock = taken.stock;
+    const onTruck = taken.taken;
 
     used.push({
       itemId: onTruck.itemId,
@@ -1515,13 +1454,6 @@ export async function useTruckMaterialsOnJob(input: {
       quantity: line.quantity,
       unit: onTruck.unit,
     });
-
-    const left = roundQty(onTruck.quantity - line.quantity);
-    if (left <= 0) {
-      stock = stock.filter((_, i) => i !== stockIndex);
-    } else {
-      stock[stockIndex] = { ...onTruck, quantity: left };
-    }
   }
 
   // Merge into job materials log
@@ -1546,7 +1478,7 @@ export async function useTruckMaterialsOnJob(input: {
   };
   const nextTruck: Truck = {
     ...truck,
-    stock: stock.filter((s) => s.quantity > 0),
+    stock: retainTruckStock(stock),
     updatedAt: stamped,
   };
 
@@ -1616,13 +1548,7 @@ export async function addBagsToJob(input: {
     );
   }
 
-  const stockIndex = stock.findIndex((s) => s.itemId === target.itemId);
-  const left = stock[stockIndex].quantity - bags;
-  if (left <= 0) {
-    stock = stock.filter((_, i) => i !== stockIndex);
-  } else {
-    stock[stockIndex] = { ...stock[stockIndex], quantity: left };
-  }
+  stock = takeFromTruckLine(stock, target.itemId, bags, truck.name).stock;
 
   const stamped = nowIso();
   const entry: JobBagEntry = {
@@ -1659,7 +1585,7 @@ export async function addBagsToJob(input: {
   };
   const nextTruck: Truck = {
     ...truck,
-    stock: stock.filter((s) => s.quantity > 0),
+    stock: retainTruckStock(stock),
     updatedAt: stamped,
   };
 
@@ -1682,24 +1608,7 @@ function putOnTruckStock(
   line: JobMaterial,
   quantity: number
 ): TruckStockItem[] {
-  const next = [...stock];
-  const index = next.findIndex((item) => item.itemId === line.itemId);
-  if (index >= 0) {
-    next[index] = {
-      ...next[index],
-      quantity: roundQty(next[index].quantity + quantity),
-    };
-    return next;
-  }
-  return [
-    ...next,
-    {
-      itemId: line.itemId,
-      itemName: line.itemName,
-      unit: line.unit,
-      quantity: roundQty(quantity),
-    },
-  ];
+  return addToTruckLine(stock, line, quantity);
 }
 
 function takeFromTruckStock(
@@ -1708,30 +1617,14 @@ function takeFromTruckStock(
   quantity: number,
   truckName: string
 ): { stock: TruckStockItem[]; taken: JobMaterial } {
-  const index = stock.findIndex((item) => item.itemId === itemId);
-  if (index === -1) {
-    throw new Error("That material is not on this truck");
-  }
-  const onTruck = stock[index];
-  if (quantity > onTruck.quantity) {
-    throw new Error(
-      `Only ${onTruck.quantity} ${onTruck.unit} of ${onTruck.itemName} on ${truckName}`
-    );
-  }
-  const left = roundQty(onTruck.quantity - quantity);
-  const next =
-    left <= 0
-      ? stock.filter((_, i) => i !== index)
-      : stock.map((item, i) =>
-          i === index ? { ...item, quantity: left } : item
-        );
+  const result = takeFromTruckLine(stock, itemId, quantity, truckName);
   return {
-    stock: next,
+    stock: result.stock,
     taken: {
-      itemId: onTruck.itemId,
-      itemName: onTruck.itemName,
-      quantity,
-      unit: onTruck.unit,
+      itemId: result.taken.itemId,
+      itemName: result.taken.itemName,
+      quantity: result.taken.quantity,
+      unit: result.taken.unit,
     },
   };
 }
@@ -1816,7 +1709,7 @@ export async function correctJobMaterial(input: {
 
   const nextTruck: Truck = {
     ...truck,
-    stock: stock.filter((item) => item.quantity > 0),
+    stock: retainTruckStock(stock),
     updatedAt: stamped,
   };
 
