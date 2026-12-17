@@ -47,7 +47,7 @@ export async function PATCH(request: Request, { params }: Params) {
     const body = await request.json();
     const crew = user?.role !== "admin";
 
-    // Use materials from truck stock (removes them off the truck)
+    // Use materials from truck stock. The line stays on the truck, even at 0.
     if (body.useFromTruck && Array.isArray(body.lines)) {
       const result = await useTruckMaterialsOnJob({
         jobId: id,

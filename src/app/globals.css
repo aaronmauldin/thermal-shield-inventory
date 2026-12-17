@@ -2332,6 +2332,10 @@ code {
   color: var(--brand-deep);
 }
 
+.stock-line.is-zero span {
+  color: var(--ink-soft);
+}
+
 .stat-pill {
   display: flex;
   flex-direction: column;
