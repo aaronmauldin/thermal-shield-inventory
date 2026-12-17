@@ -5,6 +5,12 @@ import { useEffect, useMemo, useState } from "react";
 import { EmblemBadge, InventoryEmblem, TruckEmblem } from "@/components/Emblems";
 import type { JobRecord, Truck, TruckStockItem } from "@/lib/types";
 import {
+  isBagMaterialLine,
+  selectEmptyMessage,
+  splitJobMaterialLists,
+  usedEmptyMessage,
+} from "@/lib/job-materials";
+import {
   compareJobsBySchedule,
   formatJobDateLabel,
 } from "@/lib/jobSort";
@@ -14,7 +20,7 @@ const NAME_KEY = "tsi-inv-employee-name";
 type Props = { truckId: string };
 
 function isBagItem(item: { unit: string; itemName: string; itemId?: string; quantity?: number }) {
-  return /bag/i.test(item.unit) || /bag/i.test(item.itemName) || /insul/i.test(item.itemName);
+  return isBagMaterialLine(item);
 }
 
 function roundQty(value: number) {
@@ -139,15 +145,17 @@ export function TruckWorkspace({ truckId }: Props) {
     () => stock.filter((item) => item.quantity > 0 && isBagItem(item)),
     [stock]
   );
-  const otherStock = useMemo(
-    () => stock.filter((item) => item.quantity > 0 && !isBagItem(item)),
-    [stock]
+  const materialLists = useMemo(
+    () =>
+      splitJobMaterialLists({
+        used: selectedJob?.materials || [],
+        onTruck: stock,
+      }),
+    [selectedJob, stock]
   );
+  const usedOnJob = materialLists.usedOnJob;
+  const toSelect = materialLists.toSelect;
   const hasStockToSend = stock.some((item) => item.quantity > 0);
-  const usedOther = useMemo(
-    () => (selectedJob?.materials || []).filter((item) => !isBagItem(item)),
-    [selectedJob]
-  );
   const visibleJobs = useMemo(() => {
     const q = jobQuery.trim().toLowerCase();
     if (!q) return jobs;
@@ -270,8 +278,7 @@ export function TruckWorkspace({ truckId }: Props) {
     if (!selectedJob) return;
     const lines = Object.entries(selected)
       .map(([itemId, quantity]) => {
-        const onTruck =
-          otherStock.find((item) => item.itemId === itemId)?.quantity ?? 0;
+        const onTruck = toSelect.find((item) => item.itemId === itemId)?.quantity ?? 0;
         const raw =
           qtyDraft[itemId] !== undefined ? qtyDraft[itemId] : String(quantity);
         return { itemId, quantity: finishQty(raw, onTruck) };
@@ -1202,22 +1209,28 @@ export function TruckWorkspace({ truckId }: Props) {
             </div>
           </section>
 
-          <section className="panel form-panel animate-rise" style={{ marginTop: 14 }}>
-            <h2 className="section-title">Other materials</h2>
-            <p className="hint" style={{ marginTop: 6 }}>
-              {selectedJob.location}
-            </p>
+          <section className="panel form-panel job-used-block animate-rise" style={{ marginTop: 14 }}>
+            <p className="eyebrow">Already logged</p>
+            <h2 className="section-title">Used on this job</h2>
+            {selectedJob.location ? (
+              <p className="hint" style={{ marginTop: 6 }}>
+                {selectedJob.location}
+              </p>
+            ) : null}
             <p className="hint" style={{ marginTop: 6, marginBottom: 12 }}>
-              Select a material and type how much was used. Decimals are allowed.
+              {usedOnJob.length > 0
+                ? "Raise a quantity to take more off the truck, or lower it to put some back."
+                : "Materials you log show up here."}
             </p>
 
-            {usedOther.length > 0 ? (
-              <div className="used-materials" style={{ marginBottom: 16 }}>
-                {usedOther.map((material) => {
+            {usedOnJob.length === 0 ? (
+              <p className="hint">{usedEmptyMessage(0)}</p>
+            ) : (
+              <div className="used-materials">
+                {usedOnJob.map((material) => {
                   const qty = editingQty[material.itemId] ?? material.quantity;
                   const onTruck =
-                    otherStock.find((item) => item.itemId === material.itemId)
-                      ?.quantity || 0;
+                    stock.find((item) => item.itemId === material.itemId)?.quantity || 0;
                   return (
                     <article
                       key={material.itemId}
@@ -1357,13 +1370,29 @@ export function TruckWorkspace({ truckId }: Props) {
                   );
                 })}
               </div>
-            ) : null}
+            )}
+          </section>
 
-            {otherStock.length === 0 ? (
-              <p className="hint">No other materials on this truck right now.</p>
+          <section className="panel form-panel job-select-block animate-rise" style={{ marginTop: 14 }}>
+            <p className="eyebrow">Still on the truck</p>
+            <h2 className="section-title">Materials to select</h2>
+            <p className="hint" style={{ marginTop: 6, marginBottom: 12 }}>
+              Pick a material that is not on this job yet. Decimals are allowed.
+            </p>
+
+            {toSelect.length === 0 ? (
+              <p className="hint">
+                {selectEmptyMessage({
+                  selectableCount: 0,
+                  usedStillOnTruck: usedOnJob.some(
+                    (material) =>
+                      (stock.find((item) => item.itemId === material.itemId)?.quantity || 0) > 0
+                  ),
+                })}
+              </p>
             ) : (
               <div className="item-list">
-                {otherStock.map((item) => {
+                {toSelect.map((item) => {
                     const isSelected = Object.prototype.hasOwnProperty.call(selected, item.itemId);
                     const max = item.quantity;
                     return (
@@ -1463,7 +1492,7 @@ export function TruckWorkspace({ truckId }: Props) {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={busy || otherStock.length === 0}
+                disabled={busy || toSelect.length === 0}
                 onClick={useOnJob}
               >
                 Use on job
